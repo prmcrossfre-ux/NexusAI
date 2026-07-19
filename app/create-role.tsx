@@ -1,0 +1,490 @@
+// Powered by OnSpace.AI
+import React, { useState, useEffect } from 'react';
+import {
+  View, Text, StyleSheet, TextInput, Pressable, ScrollView,
+  KeyboardAvoidingView, Platform, StatusBar, ActivityIndicator,
+} from 'react-native';
+import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
+import { Image } from 'expo-image';
+import * as ImagePicker from 'expo-image-picker';
+import { useRoles } from '@/hooks/useRoles';
+import { useAlert } from '@/template/ui';
+import { Colors, Spacing, BorderRadius, Typography, Shadows } from '@/constants/theme';
+import { uploadAvatar } from '@/services/storageService';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+const EMOJI_PRESETS = ['🤖', '😈', '🧠', '🎨', '👻', '🦊', '🐉', '🌙', '⚡', '🔥', '💀', '🎭', '👁️', '🌌', '🧬'];
+const COLOR_PRESETS = ['#8B5CF6', '#EC4899', '#EF4444', '#F59E0B', '#10B981', '#3B82F6', '#06B6D4', '#A78BFA'];
+
+export default function CreateRoleScreen() {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const params = useLocalSearchParams<{ template?: string; editId?: string }>();
+  const { roles, addRole, editRole } = useRoles();
+  const { showAlert } = useAlert();
+
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [systemPrompt, setSystemPrompt] = useState('');
+  const [emoji, setEmoji] = useState('🤖');
+  const [color, setColor] = useState(Colors.primary);
+  const [saving, setSaving] = useState(false);
+
+  // Avatar states
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [localImageUri, setLocalImageUri] = useState<string | null>(null);
+  const [localImageBase64, setLocalImageBase64] = useState<string | null>(null);
+  const [localImageMime, setLocalImageMime] = useState<string>('image/jpeg');
+
+  const editingRole = params.editId ? roles.find((r) => r.id === params.editId) : null;
+  const isEditing = !!editingRole;
+
+  const displayImageUri = localImageUri || avatarUrl;
+
+  useEffect(() => {
+    if (editingRole) {
+      setName(editingRole.name);
+      setDescription(editingRole.description || '');
+      setSystemPrompt(editingRole.system_prompt);
+      setEmoji(editingRole.avatar_emoji);
+      setColor(editingRole.accent_color);
+      setAvatarUrl(editingRole.avatar_url || null);
+    } else if (params.template) {
+      try {
+        const tpl = JSON.parse(params.template);
+        setName(tpl.name || '');
+        setDescription(tpl.description || '');
+        setSystemPrompt(tpl.system_prompt || '');
+        setEmoji(tpl.avatar_emoji || '🤖');
+        setColor(tpl.accent_color || Colors.primary);
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const handlePickImage = async () => {
+    try {
+      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (status !== 'granted') {
+        showAlert('Нет доступа к галерее', 'Разрешите доступ к фотографиям в настройках приложения');
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'] as any,
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.85,
+        base64: true,
+      });
+
+      if (!result.canceled && result.assets[0]) {
+        const asset = result.assets[0];
+        if (asset.base64) {
+          // Approximate byte size from base64 length
+          const approxBytes = asset.base64.length * 0.75;
+          if (approxBytes > 5 * 1024 * 1024) {
+            showAlert('Файл слишком большой', 'Максимальный размер аватара: 5 МБ');
+            return;
+          }
+          setLocalImageUri(asset.uri);
+          setLocalImageBase64(asset.base64);
+          setLocalImageMime(asset.mimeType ?? 'image/jpeg');
+        }
+      }
+    } catch {
+      showAlert('Ошибка', 'Не удалось открыть галерею');
+    }
+  };
+
+  const handleRemoveAvatar = () => {
+    setLocalImageUri(null);
+    setLocalImageBase64(null);
+    setAvatarUrl(null);
+  };
+
+  const handleSave = async () => {
+    if (!name.trim()) {
+      showAlert('Укажите имя роли');
+      return;
+    }
+    if (!systemPrompt.trim()) {
+      showAlert('Укажите системный промпт');
+      return;
+    }
+    setSaving(true);
+    try {
+      let finalAvatarUrl: string | null = avatarUrl;
+
+      // Upload new avatar if picked
+      if (localImageBase64) {
+        const uploadResult = await uploadAvatar(localImageBase64, localImageMime);
+        if (uploadResult.error) {
+          showAlert('Ошибка загрузки аватара', uploadResult.error);
+          return;
+        }
+        finalAvatarUrl = uploadResult.url;
+      }
+
+      const roleData = {
+        name: name.trim(),
+        description: description.trim(),
+        system_prompt: systemPrompt.trim(),
+        avatar_emoji: emoji,
+        accent_color: color,
+        avatar_url: finalAvatarUrl,
+      };
+
+      if (isEditing && editingRole) {
+        await editRole(editingRole.id, roleData);
+        // If avatar changed, update the wallpaper cache with the new image
+        // so the chat immediately reflects the new look
+        if (finalAvatarUrl) {
+          await AsyncStorage.setItem(`wallpaper_${editingRole.id}`, finalAvatarUrl);
+        } else {
+          await AsyncStorage.removeItem(`wallpaper_${editingRole.id}`);
+        }
+      } else {
+        await addRole(roleData as any);
+      }
+      router.back();
+    } catch (e: any) {
+      showAlert('Ошибка', e.message || 'Не удалось сохранить роль');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <View style={[styles.container, { paddingTop: insets.top }]}>
+      <StatusBar barStyle="light-content" />
+
+      {/* Header */}
+      <View style={styles.header}>
+        <Pressable onPress={() => router.back()} hitSlop={8} style={styles.closeBtn}>
+          <Ionicons name="close" size={24} color={Colors.textSecondary} />
+        </Pressable>
+        <Text style={styles.headerTitle}>{isEditing ? 'Редактировать роль' : 'Новая роль'}</Text>
+        <Pressable
+          onPress={handleSave}
+          disabled={saving}
+          style={({ pressed }) => [styles.saveBtn, pressed && { opacity: 0.8 }]}
+        >
+          <LinearGradient
+            colors={[Colors.primary, Colors.accent]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.saveBtnGradient}
+          >
+            {saving ? (
+              <ActivityIndicator color="#fff" size="small" />
+            ) : (
+              <Text style={styles.saveBtnText}>Сохранить</Text>
+            )}
+          </LinearGradient>
+        </Pressable>
+      </View>
+
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={styles.content}
+          showsVerticalScrollIndicator={false}
+        >
+          {/* Avatar preview + picker */}
+          <View style={styles.preview}>
+            <Pressable
+              onPress={handlePickImage}
+              style={({ pressed }) => [styles.avatarPickerWrap, pressed && { opacity: 0.85 }]}
+            >
+              {displayImageUri ? (
+                <Image
+                  source={{ uri: displayImageUri }}
+                  style={styles.avatarImage}
+                  contentFit="cover"
+                  transition={200}
+                />
+              ) : (
+                <View style={[styles.avatarPlaceholder, { backgroundColor: color + '22' }]}>
+                  <Text style={styles.previewEmoji}>{emoji}</Text>
+                </View>
+              )}
+              {/* Camera badge */}
+              <View style={[styles.cameraBadge, { backgroundColor: color }]}>
+                <Ionicons name="camera" size={13} color="#fff" />
+              </View>
+            </Pressable>
+
+            <Text style={[styles.previewName, { color }]}>{name || 'Имя персонажа'}</Text>
+
+            {displayImageUri ? (
+              <Pressable onPress={handleRemoveAvatar} style={styles.removeAvatarBtn}>
+                <Ionicons name="trash-outline" size={13} color={Colors.error} />
+                <Text style={styles.removeAvatarText}>Удалить фото</Text>
+              </Pressable>
+            ) : (
+              <Text style={styles.uploadHint}>Нажмите на аватар для загрузки фото · Макс 5 МБ</Text>
+            )}
+          </View>
+
+          {/* Emoji picker */}
+          <Text style={styles.label}>Эмодзи</Text>
+          <View style={styles.emojiGrid}>
+            {EMOJI_PRESETS.map((e) => (
+              <Pressable
+                key={e}
+                onPress={() => setEmoji(e)}
+                style={[styles.emojiBtn, emoji === e && { borderColor: color, backgroundColor: color + '22' }]}
+              >
+                <Text style={styles.emojiOption}>{e}</Text>
+              </Pressable>
+            ))}
+          </View>
+
+          {/* Color picker */}
+          <Text style={styles.label}>Цвет акцента</Text>
+          <View style={styles.colorRow}>
+            {COLOR_PRESETS.map((c) => (
+              <Pressable
+                key={c}
+                onPress={() => setColor(c)}
+                style={[styles.colorDot, { backgroundColor: c }, color === c && styles.colorDotSelected]}
+              />
+            ))}
+          </View>
+
+          {/* Name */}
+          <Text style={styles.label}>Имя роли *</Text>
+          <TextInput
+            style={styles.textInput}
+            value={name}
+            onChangeText={setName}
+            placeholder="Например: Тёмный советник"
+            placeholderTextColor={Colors.textMuted}
+            maxLength={50}
+          />
+
+          {/* Description */}
+          <Text style={styles.label}>Краткое описание</Text>
+          <TextInput
+            style={styles.textInput}
+            value={description}
+            onChangeText={setDescription}
+            placeholder="Кто это и что умеет"
+            placeholderTextColor={Colors.textMuted}
+            maxLength={120}
+          />
+
+          {/* System prompt */}
+          <Text style={styles.label}>Системный промпт *</Text>
+          <Text style={styles.hint}>
+            Опишите характер, поведение, ограничения (или их отсутствие) для этой роли
+          </Text>
+          <TextInput
+            style={[styles.textInput, styles.promptInput]}
+            value={systemPrompt}
+            onChangeText={setSystemPrompt}
+            placeholder="You are a... Describe the AI persona in detail. Respond in the user's language."
+            placeholderTextColor={Colors.textMuted}
+            multiline
+            maxLength={2000}
+            textAlignVertical="top"
+          />
+          <Text style={styles.charCount}>{systemPrompt.length}/2000</Text>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: Colors.background,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.md,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.border,
+  },
+  closeBtn: {
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerTitle: {
+    fontSize: Typography.md,
+    fontWeight: Typography.semiBold,
+    color: Colors.textPrimary,
+    includeFontPadding: false,
+  },
+  saveBtn: { borderRadius: BorderRadius.full },
+  saveBtnGradient: {
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: Spacing.sm,
+    borderRadius: BorderRadius.full,
+    minWidth: 96,
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: 36,
+  },
+  saveBtnText: {
+    color: '#fff',
+    fontSize: Typography.sm,
+    fontWeight: Typography.semiBold,
+    includeFontPadding: false,
+  },
+  content: {
+    padding: Spacing.md,
+    paddingBottom: Spacing.xxl,
+  },
+  // Avatar section
+  preview: {
+    alignItems: 'center',
+    paddingVertical: Spacing.xl,
+    gap: Spacing.sm,
+  },
+  avatarPickerWrap: {
+    width: 88,
+    height: 88,
+    borderRadius: 44,
+    position: 'relative',
+    ...Shadows.md,
+  },
+  avatarImage: {
+    width: 88,
+    height: 88,
+    borderRadius: 44,
+  },
+  avatarPlaceholder: {
+    width: 88,
+    height: 88,
+    borderRadius: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: Colors.border,
+    borderStyle: 'dashed',
+  },
+  cameraBadge: {
+    position: 'absolute',
+    bottom: 2,
+    right: 2,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: Colors.background,
+  },
+  previewEmoji: { fontSize: 38 },
+  previewName: {
+    fontSize: Typography.xl,
+    fontWeight: Typography.bold,
+    includeFontPadding: false,
+    marginTop: Spacing.xs,
+  },
+  uploadHint: {
+    fontSize: Typography.xs,
+    color: Colors.textMuted,
+    textAlign: 'center',
+    includeFontPadding: false,
+  },
+  removeAvatarBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 4,
+    paddingHorizontal: Spacing.sm,
+  },
+  removeAvatarText: {
+    fontSize: Typography.xs,
+    color: Colors.error,
+    includeFontPadding: false,
+  },
+  // Form fields
+  label: {
+    fontSize: Typography.sm,
+    fontWeight: Typography.semiBold,
+    color: Colors.textSecondary,
+    marginBottom: Spacing.sm,
+    marginTop: Spacing.md,
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
+    includeFontPadding: false,
+  },
+  emojiGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.sm,
+  },
+  emojiBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: Colors.surfaceElevated,
+    borderWidth: 2,
+    borderColor: 'transparent',
+  },
+  emojiOption: { fontSize: 24 },
+  colorRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.sm,
+  },
+  colorDot: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 3,
+    borderColor: 'transparent',
+  },
+  colorDotSelected: {
+    borderColor: '#fff',
+    transform: [{ scale: 1.2 }],
+  },
+  textInput: {
+    backgroundColor: Colors.surfaceElevated,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.md,
+    fontSize: Typography.md,
+    color: Colors.textPrimary,
+    includeFontPadding: false,
+  },
+  promptInput: {
+    minHeight: 140,
+    paddingTop: Spacing.md,
+  },
+  hint: {
+    fontSize: Typography.xs,
+    color: Colors.textMuted,
+    marginBottom: Spacing.sm,
+    lineHeight: Typography.xs * 1.5,
+    includeFontPadding: false,
+  },
+  charCount: {
+    fontSize: Typography.xs,
+    color: Colors.textMuted,
+    textAlign: 'right',
+    marginTop: 4,
+    includeFontPadding: false,
+  },
+});
