@@ -1,19 +1,27 @@
 // Powered by OnSpace.AI
 import React, { memo, useState, useCallback } from 'react';
-import { View, Text, StyleSheet, Pressable, Clipboard, Animated } from 'react-native';
+import {
+  View, Text, StyleSheet, Pressable, Clipboard,
+  Dimensions,
+} from 'react-native';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
+import { BlurView } from 'expo-blur';
 import { Colors, Spacing, BorderRadius, Typography } from '@/constants/theme';
 import { Message } from '@/services/dbService';
+
+const { width: SCREEN_W } = Dimensions.get('window');
 
 interface Props {
   message: Message;
   roleEmoji?: string;
   roleAvatarUrl?: string;
   accentColor?: string;
+  glassMode?: boolean;
   onRegenerate?: (messageId: string) => void;
   onCopy?: (content: string) => void;
   onSaveMemory?: (content: string) => void;
+  onPress?: () => void;
 }
 
 function MessageBubble({
@@ -21,20 +29,22 @@ function MessageBubble({
   roleEmoji = '🤖',
   roleAvatarUrl,
   accentColor = Colors.primary,
+  glassMode = false,
   onRegenerate,
   onCopy,
   onSaveMemory,
+  onPress,
 }: Props) {
   const isUser = message.role === 'user';
   const isThinking = message.id === 'thinking';
   const isImage = message.message_type === 'image';
   const [showActions, setShowActions] = useState(false);
-  const [copiedFlash, setCopiedFlash] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   const handleCopy = useCallback(() => {
     Clipboard.setString(message.content);
-    setCopiedFlash(true);
-    setTimeout(() => setCopiedFlash(false), 1500);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
     onCopy?.(message.content);
     setShowActions(false);
   }, [message.content, onCopy]);
@@ -51,100 +61,117 @@ function MessageBubble({
 
   const toggleActions = useCallback(() => {
     if (isThinking) return;
+    onPress?.();
     setShowActions((v) => !v);
-  }, [isThinking]);
+  }, [isThinking, onPress]);
+
+  // Thinking dots animation
+  if (isThinking) {
+    return (
+      <View style={[styles.row, styles.rowAI]}>
+        <AvatarBubble roleAvatarUrl={roleAvatarUrl} roleEmoji={roleEmoji} accentColor={accentColor} />
+        <View style={[styles.glassBubble, styles.thinkingBubble, { borderColor: accentColor + '40' }]}>
+          <BlurView intensity={30} tint="dark" style={StyleSheet.absoluteFillObject as any} />
+          <View style={styles.thinkingDots}>
+            <View style={[styles.dot, { backgroundColor: accentColor }]} />
+            <View style={[styles.dot, { backgroundColor: accentColor, opacity: 0.6 }]} />
+            <View style={[styles.dot, { backgroundColor: accentColor, opacity: 0.3 }]} />
+          </View>
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View style={[styles.row, isUser ? styles.rowUser : styles.rowAI]}>
       {!isUser && (
-        <View style={[styles.avatar, { backgroundColor: accentColor + '33', overflow: 'hidden' }]}>
-          {roleAvatarUrl ? (
-            <Image
-              source={{ uri: roleAvatarUrl }}
-              style={StyleSheet.absoluteFillObject as any}
-              contentFit="cover"
-              transition={200}
-            />
-          ) : (
-            <Text style={styles.avatarEmoji}>{roleEmoji}</Text>
-          )}
-        </View>
+        <AvatarBubble roleAvatarUrl={roleAvatarUrl} roleEmoji={roleEmoji} accentColor={accentColor} />
       )}
 
-      <View style={[styles.bubbleWrapper, isUser ? styles.bubbleWrapperUser : styles.bubbleWrapperAI]}>
+      <View style={[styles.bubbleWrapper, isUser ? styles.wrapUser : styles.wrapAI]}>
         {isImage ? (
-          <Pressable onLongPress={toggleActions} style={styles.imageBubble}>
+          <Pressable onLongPress={toggleActions} onPress={onPress} style={styles.imageBubble}>
             <Image
               source={{ uri: message.content }}
               style={styles.generatedImage}
               contentFit="cover"
-              transition={300}
+              transition={400}
             />
           </Pressable>
         ) : (
-          <Pressable
-            onLongPress={toggleActions}
-            style={({ pressed }) => [pressed && { opacity: 0.85 }]}
-          >
-            <View style={[
-              styles.bubble,
-              isUser ? [styles.userBubble, { backgroundColor: accentColor }] : styles.aiBubble,
-              isThinking && styles.thinkingBubble,
-            ]}>
-              <Text style={[styles.messageText, isUser ? styles.userText : styles.aiText]}>
-                {isThinking ? '● ● ●' : message.content}
-              </Text>
-            </View>
+          <Pressable onLongPress={toggleActions} onPress={onPress}>
+            {isUser ? (
+              // User bubble — solid accent
+              <View style={[styles.userBubble, { backgroundColor: accentColor }]}>
+                <Text style={styles.userText}>{message.content}</Text>
+              </View>
+            ) : (
+              // AI bubble — glassmorphism subtitle style
+              <View style={styles.glassBubble}>
+                <BlurView intensity={35} tint="dark" style={StyleSheet.absoluteFillObject as any} />
+                <View style={[styles.glassAccentLine, { backgroundColor: accentColor }]} />
+                <Text style={styles.aiText}>{message.content}</Text>
+              </View>
+            )}
           </Pressable>
         )}
 
-        {/* Action bar */}
-        {showActions && !isThinking && (
+        {/* Per-message action bar */}
+        {showActions && (
           <View style={[styles.actionBar, isUser ? styles.actionBarUser : styles.actionBarAI]}>
+            <BlurView intensity={50} tint="dark" style={StyleSheet.absoluteFillObject as any} />
             <Pressable onPress={handleCopy} style={styles.actionBtn}>
-              <Ionicons
-                name={copiedFlash ? 'checkmark' : 'copy-outline'}
-                size={14}
-                color={copiedFlash ? Colors.success : Colors.textSecondary}
-              />
-              <Text style={[styles.actionText, copiedFlash && { color: Colors.success }]}>
-                {copiedFlash ? 'Скопировано' : 'Копировать'}
+              <Ionicons name={copied ? 'checkmark' : 'copy-outline'} size={13} color={copied ? Colors.success : 'rgba(255,255,255,0.7)'} />
+              <Text style={[styles.actionLabel, copied && { color: Colors.success }]}>
+                {copied ? 'Скопировано' : 'Копировать'}
               </Text>
             </Pressable>
-
             {!isUser && (
               <>
                 <View style={styles.actionDivider} />
                 <Pressable onPress={handleRegenerate} style={styles.actionBtn}>
-                  <Ionicons name="refresh-outline" size={14} color={Colors.textSecondary} />
-                  <Text style={styles.actionText}>Regenerate</Text>
+                  <Ionicons name="refresh-outline" size={13} color="rgba(255,255,255,0.7)" />
+                  <Text style={styles.actionLabel}>Пересоздать</Text>
                 </Pressable>
                 {!isImage && (
                   <>
                     <View style={styles.actionDivider} />
                     <Pressable onPress={handleSaveMemory} style={styles.actionBtn}>
-                      <Ionicons name="bookmark-outline" size={14} color={Colors.primary} />
-                      <Text style={[styles.actionText, { color: Colors.primary }]}>В память</Text>
+                      <Ionicons name="bookmark-outline" size={13} color={accentColor} />
+                      <Text style={[styles.actionLabel, { color: accentColor }]}>В память</Text>
                     </Pressable>
                   </>
                 )}
               </>
             )}
-
-            <Pressable onPress={() => setShowActions(false)} style={styles.actionCloseBtn}>
-              <Ionicons name="close" size={12} color={Colors.textMuted} />
+            <Pressable onPress={() => setShowActions(false)} style={styles.actionClose}>
+              <Ionicons name="close" size={11} color="rgba(255,255,255,0.4)" />
             </Pressable>
           </View>
         )}
 
-        <Text style={[styles.timestamp, isUser ? styles.timestampUser : styles.timestampAI]}>
+        <Text style={[styles.timestamp, isUser ? styles.tsUser : styles.tsAI]}>
           {formatTime(message.created_at)}
         </Text>
       </View>
 
       {isUser && (
-        <View style={styles.avatarUser}>
-          <Text style={styles.avatarEmoji}>👤</Text>
+        <View style={[styles.userAvatar, { backgroundColor: accentColor + '22' }]}>
+          <Ionicons name="person" size={14} color="rgba(255,255,255,0.6)" />
+        </View>
+      )}
+    </View>
+  );
+}
+
+function AvatarBubble({ roleAvatarUrl, roleEmoji, accentColor }: { roleAvatarUrl?: string; roleEmoji: string; accentColor: string }) {
+  return (
+    <View style={[styles.aiAvatar, { borderColor: accentColor + '50', overflow: 'hidden' }]}>
+      {roleAvatarUrl ? (
+        <Image source={{ uri: roleAvatarUrl }} style={StyleSheet.absoluteFillObject as any} contentFit="cover" transition={200} />
+      ) : (
+        <View style={[StyleSheet.absoluteFillObject as any, { backgroundColor: accentColor + '22', alignItems: 'center', justifyContent: 'center' }]}>
+          <Text style={{ fontSize: 16 }}>{roleEmoji}</Text>
         </View>
       )}
     </View>
@@ -152,91 +179,133 @@ function MessageBubble({
 }
 
 function formatTime(iso: string): string {
-  try {
-    const d = new Date(iso);
-    return d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-  } catch {
-    return '';
-  }
+  try { return new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }); }
+  catch { return ''; }
 }
 
 const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    marginVertical: 4,
+    marginVertical: 3,
     paddingHorizontal: Spacing.md,
-    gap: Spacing.sm,
+    gap: 8,
   },
   rowUser: { justifyContent: 'flex-end' },
   rowAI: { justifyContent: 'flex-start' },
-  avatar: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+
+  aiAvatar: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 1.5,
+    flexShrink: 0,
+  },
+  userAvatar: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
   },
-  avatarUser: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: Colors.surfaceHigh,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  avatarEmoji: { fontSize: 16 },
-  bubbleWrapper: { maxWidth: '75%' },
-  bubbleWrapperUser: { alignItems: 'flex-end' },
-  bubbleWrapperAI: { alignItems: 'flex-start' },
-  bubble: {
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.sm + 2,
-    borderRadius: BorderRadius.xl,
-  },
+
+  bubbleWrapper: { maxWidth: SCREEN_W * 0.78 },
+  wrapUser: { alignItems: 'flex-end' },
+  wrapAI: { alignItems: 'flex-start' },
+
+  // User bubble
   userBubble: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 20,
     borderBottomRightRadius: 4,
   },
-  aiBubble: {
-    backgroundColor: Colors.surfaceElevated,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    borderBottomLeftRadius: 4,
-  },
-  thinkingBubble: { opacity: 0.6 },
-  messageText: {
+  userText: {
     fontSize: Typography.md,
-    lineHeight: Typography.md * 1.6,
+    color: '#fff',
+    lineHeight: Typography.md * 1.55,
+    fontWeight: Typography.medium,
     includeFontPadding: false,
   },
-  userText: { color: '#FFFFFF', fontWeight: Typography.medium },
-  aiText: { color: Colors.textPrimary },
+
+  // AI glassmorphism bubble
+  glassBubble: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    paddingLeft: 18,
+    borderRadius: 20,
+    borderBottomLeftRadius: 4,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
+    overflow: 'hidden',
+    backgroundColor: 'rgba(0,0,0,0.25)',
+  },
+  glassAccentLine: {
+    position: 'absolute',
+    left: 0,
+    top: 8,
+    bottom: 8,
+    width: 3,
+    borderRadius: 2,
+    opacity: 0.85,
+  },
+  aiText: {
+    fontSize: Typography.md,
+    color: 'rgba(255,255,255,0.92)',
+    lineHeight: Typography.md * 1.65,
+    includeFontPadding: false,
+  },
+
+  // Thinking
+  thinkingBubble: {
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    borderRadius: 20,
+    borderBottomLeftRadius: 4,
+    borderWidth: 1,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(0,0,0,0.2)',
+  },
+  thinkingDots: {
+    flexDirection: 'row',
+    gap: 5,
+    alignItems: 'center',
+  },
+  dot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+  },
+
+  // Image bubble
   imageBubble: {
-    borderRadius: BorderRadius.lg,
+    borderRadius: 18,
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: Colors.border,
+    borderColor: 'rgba(255,255,255,0.15)',
   },
   generatedImage: {
-    width: 260,
-    height: 260,
-    borderRadius: BorderRadius.lg,
+    width: SCREEN_W * 0.68,
+    height: SCREEN_W * 0.68,
+    borderRadius: 18,
   },
+
   // Action bar
   actionBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: Colors.surface,
-    borderRadius: BorderRadius.md,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: Colors.border,
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: Spacing.xs + 2,
+    borderColor: 'rgba(255,255,255,0.1)',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     marginTop: 4,
     gap: 2,
-    flexWrap: 'wrap',
+    overflow: 'hidden',
+    backgroundColor: 'rgba(0,0,0,0.3)',
   },
   actionBarUser: { alignSelf: 'flex-end' },
   actionBarAI: { alignSelf: 'flex-start' },
@@ -244,32 +313,35 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: Spacing.xs,
+    paddingHorizontal: 6,
     paddingVertical: 4,
-    borderRadius: BorderRadius.sm,
+    borderRadius: 8,
   },
-  actionText: {
+  actionLabel: {
     fontSize: Typography.xs,
-    color: Colors.textSecondary,
+    color: 'rgba(255,255,255,0.7)',
     includeFontPadding: false,
   },
   actionDivider: {
     width: 1,
-    height: 16,
-    backgroundColor: Colors.border,
+    height: 14,
+    backgroundColor: 'rgba(255,255,255,0.15)',
     marginHorizontal: 2,
   },
-  actionCloseBtn: {
+  actionClose: {
     marginLeft: 4,
     padding: 4,
   },
+
+  // Timestamp
   timestamp: {
-    fontSize: Typography.xs,
-    marginTop: 4,
-    color: Colors.textMuted,
+    fontSize: 10,
+    marginTop: 3,
+    color: 'rgba(255,255,255,0.28)',
+    includeFontPadding: false,
   },
-  timestampUser: { textAlign: 'right' },
-  timestampAI: { textAlign: 'left' },
+  tsUser: { textAlign: 'right' },
+  tsAI: { textAlign: 'left' },
 });
 
 export default memo(MessageBubble);

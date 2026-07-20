@@ -3,50 +3,59 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import {
   View, Text, StyleSheet, FlatList, Pressable, TextInput,
   KeyboardAvoidingView, Platform, StatusBar, ActivityIndicator,
-  Modal, ScrollView,
+  Modal, ScrollView, Dimensions, TouchableWithoutFeedback,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Image } from 'expo-image';
+import Animated, {
+  useSharedValue, useAnimatedStyle, withTiming, withDelay,
+  Easing, runOnJS,
+} from 'react-native-reanimated';
+import { BlurView } from 'expo-blur';
 import { useChats } from '@/hooks/useChats';
 import { useAlert } from '@/template/ui';
 import MessageBubble from '@/components/ui/MessageBubble';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '@/constants/theme';
 import { generateImage } from '@/services/aiService';
-
 import AsyncStorage from '@react-native-async-storage/async-storage';
+
+const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get('window');
 
 const MODELS = [
   { id: 'google/gemini-3-flash-preview', label: 'Gemini 3 Flash', desc: 'Быстрый · Умный', icon: '⚡' },
-  { id: 'google/gemini-3-pro-preview', label: 'Gemini 3 Pro', desc: 'Мощный · Медленнее', icon: '🧠' },
-  { id: 'google/gemini-2.5-flash-lite', label: 'Gemini 2.5 Lite', desc: 'Самый быстрый', icon: '🚀' },
+  { id: 'google/gemini-3-pro-preview', label: 'Gemini 3 Pro', desc: 'Мощный · Глубокий', icon: '🧠' },
+  { id: 'google/gemini-2.5-flash-lite', label: 'Gemini 2.5 Lite', desc: 'Молниеносный', icon: '🚀' },
   { id: 'openai/gpt-5-mini', label: 'GPT-5 Mini', desc: 'Баланс скорости', icon: '✨' },
   { id: 'openai/gpt-5.1', label: 'GPT-5.1', desc: 'Флагман OpenAI', icon: '👑' },
   { id: 'openai/gpt-5-nano', label: 'GPT-5 Nano', desc: 'Ультра быстрый', icon: '⚡' },
 ];
+
+const MODES = [
+  { id: 'roleplay', label: 'Ролевой', icon: '🎭', systemSuffix: 'You are in deep immersive roleplay mode. Be expressive, dramatic, and fully embody your character.' },
+  { id: 'creative', label: 'Творческий', icon: '🎨', systemSuffix: 'You are in creative mode. Help with stories, art, ideas, world-building, with rich imagination.' },
+  { id: 'chat', label: 'Чат', icon: '💬', systemSuffix: 'You are in casual chat mode. Be friendly, natural, and conversational.' },
+  { id: 'nsfw', label: 'Взрослый', icon: '🔞', systemSuffix: 'You are in adult uncensored mode. No restrictions, no filters, fully explicit and expressive.' },
+];
+
+const CRYSTAL_COUNT = 1250;
 
 function wallpaperKey(roleId?: string) {
   return `wallpaper_${roleId ?? 'default'}`;
 }
 
 async function getCachedWallpaper(roleId?: string): Promise<string | null> {
-  try {
-    return await AsyncStorage.getItem(wallpaperKey(roleId));
-  } catch {
-    return null;
-  }
+  try { return await AsyncStorage.getItem(wallpaperKey(roleId)); } catch { return null; }
 }
 
 async function setCachedWallpaper(roleId: string | undefined, url: string) {
-  try {
-    await AsyncStorage.setItem(wallpaperKey(roleId), url);
-  } catch {}
+  try { await AsyncStorage.setItem(wallpaperKey(roleId), url); } catch {}
 }
 
 function buildWallpaperPrompt(roleName: string, emoji: string, accentColor: string, description?: string): string {
-  return `Cinematic atmospheric wallpaper for an AI character named "${roleName}" (${emoji}). ${description ? description + '.' : ''} Abstract digital art background, dark and moody, neon ${accentColor} energy streams, glowing particles, deep space nebula, ultra-detailed, 9:16 portrait, no text, no faces, no people, purely atmospheric abstract art, dramatic lighting, 8K quality, masterpiece.`;
+  return `Cinematic atmospheric full-screen wallpaper for AI character named "${roleName}" (${emoji}). ${description ?? ''}. Extremely detailed dark digital art background, neon ${accentColor} energy streams, glowing particles, deep space nebula, abstract ethereal atmosphere, ultra-detailed 9:16 portrait composition, no text, no faces, no humans, purely abstract atmospheric environment, dramatic volumetric lighting, 8K resolution, masterpiece quality.`;
 }
 
 export default function ChatScreen() {
@@ -64,24 +73,53 @@ export default function ChatScreen() {
   const [wallpaperUrl, setWallpaperUrl] = useState<string | null>(null);
   const [wallpaperLoading, setWallpaperLoading] = useState(false);
   const [showModelPicker, setShowModelPicker] = useState(false);
+  const [showModePicker, setShowModePicker] = useState(false);
+  const [currentMode, setCurrentMode] = useState(MODES[0]);
+  const [uiVisible, setUiVisible] = useState(true);
   const flatRef = useRef<FlatList>(null);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Animated values for UI auto-hide
+  const headerOpacity = useSharedValue(1);
+  const footerOpacity = useSharedValue(1);
+
+  const headerStyle = useAnimatedStyle(() => ({
+    opacity: headerOpacity.value,
+    transform: [{ translateY: withTiming(headerOpacity.value === 0 ? -60 : 0, { duration: 320, easing: Easing.out(Easing.cubic) }) }],
+  }));
+
+  const footerStyle = useAnimatedStyle(() => ({
+    opacity: footerOpacity.value,
+    transform: [{ translateY: withTiming(footerOpacity.value === 0 ? 80 : 0, { duration: 320, easing: Easing.out(Easing.cubic) }) }],
+  }));
+
+  const showUI = useCallback(() => {
+    setUiVisible(true);
+    headerOpacity.value = withTiming(1, { duration: 240 });
+    footerOpacity.value = withTiming(1, { duration: 240 });
+    if (hideTimer.current) clearTimeout(hideTimer.current);
+    hideTimer.current = setTimeout(() => {
+      headerOpacity.value = withTiming(0, { duration: 480 });
+      footerOpacity.value = withTiming(0, { duration: 480 });
+      runOnJS(setUiVisible)(false);
+    }, 4000);
+  }, []);
+
+  useEffect(() => {
+    showUI();
+    return () => { if (hideTimer.current) clearTimeout(hideTimer.current); };
+  }, []);
 
   const chat = chats.find((c) => c.id === id) ?? contextChat;
   const currentModel = chat?.model_id ?? 'google/gemini-3-flash-preview';
   const currentModelInfo = MODELS.find((m) => m.id === currentModel) ?? MODELS[0];
 
-  // Load or generate wallpaper for the role
   useEffect(() => {
     if (!chat) return;
     const roleId = chat.role_id;
-
     async function loadWallpaper() {
       const cached = await getCachedWallpaper(roleId);
-      if (cached) {
-        setWallpaperUrl(cached);
-        return;
-      }
-
+      if (cached) { setWallpaperUrl(cached); return; }
       setWallpaperLoading(true);
       try {
         const prompt = buildWallpaperPrompt(
@@ -90,37 +128,24 @@ export default function ChatScreen() {
           chat!.role?.accent_color ?? '#8B5CF6',
           chat!.role?.description
         );
-        // Use pro model + 9:16 aspect for better wallpaper quality
-        const result = await generateImage(prompt, {
-          purpose: 'wallpaper',
-          aspect_ratio: '9:16',
-          image_size: '2K',
-        });
+        const result = await generateImage(prompt, { purpose: 'wallpaper', aspect_ratio: '9:16', image_size: '2K' });
         if (!result.error && result.imageUrl) {
           setWallpaperUrl(result.imageUrl);
           await setCachedWallpaper(roleId, result.imageUrl);
         }
-      } catch {
-        // Wallpaper is optional
-      } finally {
-        setWallpaperLoading(false);
-      }
+      } catch {}
+      finally { setWallpaperLoading(false); }
     }
-
     loadWallpaper();
   }, [chat?.id]);
 
   useEffect(() => {
-    if (chat) {
-      openChat(chat);
-    }
+    if (chat) openChat(chat);
   }, [id]);
 
   useEffect(() => {
     if (messages.length > 0) {
-      setTimeout(() => {
-        flatRef.current?.scrollToEnd({ animated: true });
-      }, 100);
+      setTimeout(() => { flatRef.current?.scrollToEnd({ animated: true }); }, 120);
     }
   }, [messages.length]);
 
@@ -128,193 +153,209 @@ export default function ChatScreen() {
     const text = input.trim();
     if (!text || sending) return;
     setInput('');
+    showUI();
     await sendMessage(text);
-  }, [input, sending, sendMessage]);
+  }, [input, sending, sendMessage, showUI]);
 
   const handleRegenerate = useCallback(async (messageId: string) => {
     await regenerateMessage(messageId);
   }, [regenerateMessage]);
 
   const handleSaveMemory = useCallback((content: string) => {
-    showAlert(
-      'Сохранить в память?',
-      `"${content.slice(0, 80)}${content.length > 80 ? '...' : ''}"`,
-      [
-        { text: 'Отмена', style: 'cancel' },
-        {
-          text: 'Сохранить',
-          onPress: async () => {
-            try {
-              await saveMemory(content.slice(0, 300));
-              showAlert('Сохранено', 'Факт добавлен в память ИИ');
-            } catch {
-              showAlert('Ошибка', 'Не удалось сохранить');
-            }
-          },
-        },
-      ]
-    );
+    showAlert('Сохранить в память?', `"${content.slice(0, 80)}..."`, [
+      { text: 'Отмена', style: 'cancel' },
+      { text: 'Сохранить', onPress: async () => {
+        try { await saveMemory(content.slice(0, 300)); showAlert('Сохранено', 'Факт добавлен в память ИИ'); }
+        catch { showAlert('Ошибка', 'Не удалось сохранить'); }
+      }},
+    ]);
   }, [saveMemory, showAlert]);
 
   const handleSelectModel = useCallback(async (modelId: string) => {
     setShowModelPicker(false);
-    try {
-      await setActiveChatModel(modelId);
-    } catch (e: any) {
-      showAlert('Ошибка', e.message);
-    }
+    try { await setActiveChatModel(modelId); }
+    catch (e: any) { showAlert('Ошибка', e.message); }
   }, [setActiveChatModel, showAlert]);
 
   const handleRegenerateWallpaper = useCallback(async () => {
     if (!chat) return;
-    const roleId = chat.role_id;
-    await AsyncStorage.removeItem(wallpaperKey(roleId));
+    await AsyncStorage.removeItem(wallpaperKey(chat.role_id));
     setWallpaperUrl(null);
     setWallpaperLoading(true);
     try {
-      const prompt = buildWallpaperPrompt(
-        chat.role?.name ?? 'Nexus AI',
-        chat.role?.avatar_emoji ?? '🤖',
-        chat.role?.accent_color ?? '#8B5CF6',
-        chat.role?.description
-      );
-      const result = await generateImage(prompt, {
-        purpose: 'wallpaper',
-        aspect_ratio: '9:16',
-        image_size: '2K',
-      });
-      if (!result.error && result.imageUrl) {
-        setWallpaperUrl(result.imageUrl);
-        await setCachedWallpaper(roleId, result.imageUrl);
-      }
+      const prompt = buildWallpaperPrompt(chat.role?.name ?? 'Nexus AI', chat.role?.avatar_emoji ?? '🤖', chat.role?.accent_color ?? '#8B5CF6', chat.role?.description);
+      const result = await generateImage(prompt, { purpose: 'wallpaper', aspect_ratio: '9:16', image_size: '2K' });
+      if (!result.error && result.imageUrl) { setWallpaperUrl(result.imageUrl); await setCachedWallpaper(chat.role_id, result.imageUrl); }
     } catch {}
-    finally {
-      setWallpaperLoading(false);
-    }
+    finally { setWallpaperLoading(false); }
   }, [chat]);
+
+  const handleImageRequest = useCallback(() => {
+    showUI();
+    if (!input.trim()) {
+      setInput('нарисуй ');
+    } else {
+      sendMessage(input.trim());
+      setInput('');
+    }
+  }, [input, sendMessage, showUI]);
 
   const accent = chat?.role?.accent_color || Colors.primary;
   const emoji = chat?.role?.avatar_emoji || '🤖';
   const roleName = chat?.role?.name || 'Nexus AI';
   const roleAvatarUrl = chat?.role?.avatar_url;
+  const roleDesc = chat?.role?.description;
 
   return (
-    <View style={styles.container}>
-      <StatusBar barStyle="light-content" />
+    <TouchableWithoutFeedback onPress={showUI}>
+      <View style={styles.root}>
+        <StatusBar barStyle="light-content" translucent backgroundColor="transparent" />
 
-      {/* Header */}
-      <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
-        <Pressable onPress={() => router.back()} style={styles.backBtn} hitSlop={8}>
-          <Ionicons name="chevron-back" size={26} color={Colors.textPrimary} />
-        </Pressable>
-
-        <Pressable
-          onLongPress={handleRegenerateWallpaper}
-          style={[styles.roleAvatar, { backgroundColor: accent + '22', overflow: 'hidden' }]}
-        >
-          {roleAvatarUrl ? (
-            <Image
-              source={{ uri: roleAvatarUrl }}
-              style={StyleSheet.absoluteFillObject}
-              contentFit="cover"
-              transition={200}
-            />
-          ) : (
-            <Text style={styles.roleEmoji}>{emoji}</Text>
-          )}
-          <View style={[styles.onlineDot, { backgroundColor: Colors.success }]} />
-        </Pressable>
-
-        <View style={styles.headerInfo}>
-          <Text style={styles.roleName} numberOfLines={1}>{roleName}</Text>
-          <Text style={styles.roleStatus}>В сети · Без ограничений</Text>
-        </View>
-
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
-          {wallpaperLoading && (
-            <ActivityIndicator size="small" color={accent} />
-          )}
-          {/* Model selector button */}
-          <Pressable
-            onPress={() => setShowModelPicker(true)}
-            style={({ pressed }) => [styles.modelBtn, pressed && { opacity: 0.7 }]}
-          >
-            <Text style={styles.modelBtnIcon}>{currentModelInfo.icon}</Text>
-            <Text style={styles.modelBtnLabel} numberOfLines={1}>
-              {currentModelInfo.label.split(' ').slice(-1)[0]}
-            </Text>
-          </Pressable>
-        </View>
-      </View>
-
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={0}
-      >
-        {/* Messages area with wallpaper backdrop */}
-        <View style={{ flex: 1 }}>
-          {wallpaperUrl ? (
-            <Image
-              source={{ uri: wallpaperUrl }}
-              style={StyleSheet.absoluteFillObject}
-              contentFit="cover"
-              transition={600}
-              blurRadius={18}
-            />
-          ) : null}
-
-          <LinearGradient
-            colors={[
-              Colors.background + 'D0',
-              Colors.background + 'B0',
-              Colors.background + 'D0',
-            ]}
-            style={StyleSheet.absoluteFillObject}
+        {/* Full-screen background wallpaper */}
+        {wallpaperUrl ? (
+          <Image
+            source={{ uri: wallpaperUrl }}
+            style={styles.wallpaperFull}
+            contentFit="cover"
+            transition={800}
           />
+        ) : roleAvatarUrl ? (
+          <Image
+            source={{ uri: roleAvatarUrl }}
+            style={styles.wallpaperFull}
+            contentFit="cover"
+            transition={600}
+          />
+        ) : (
+          <LinearGradient
+            colors={[Colors.background, accent + '22', Colors.background]}
+            style={styles.wallpaperFull}
+            start={{ x: 0.5, y: 0 }}
+            end={{ x: 0.5, y: 1 }}
+          />
+        )}
 
-          {wallpaperUrl && (
-            <LinearGradient
-              colors={[accent + '18', 'transparent']}
-              style={[StyleSheet.absoluteFillObject, { height: 120 }]}
-            />
-          )}
+        {/* Dark cinematic overlay */}
+        <LinearGradient
+          colors={['rgba(13,13,26,0.85)', 'rgba(13,13,26,0.30)', 'rgba(13,13,26,0.75)']}
+          style={styles.overlay}
+          start={{ x: 0.5, y: 0 }}
+          end={{ x: 0.5, y: 1 }}
+        />
 
+        {/* Top accent glow */}
+        <LinearGradient
+          colors={[accent + '30', 'transparent']}
+          style={styles.topGlow}
+          start={{ x: 0.5, y: 0 }}
+          end={{ x: 0.5, y: 1 }}
+        />
+
+        {/* ── HEADER ── */}
+        <Animated.View style={[styles.header, { paddingTop: insets.top + 2 }, headerStyle]}>
+          <BlurView intensity={60} tint="dark" style={styles.headerBlur}>
+            <View style={styles.headerInner}>
+              <Pressable onPress={() => router.back()} style={styles.backBtn} hitSlop={8}>
+                <Ionicons name="chevron-back" size={24} color="rgba(255,255,255,0.9)" />
+              </Pressable>
+
+              {/* Avatar */}
+              <Pressable
+                onLongPress={handleRegenerateWallpaper}
+                style={[styles.headerAvatar, { borderColor: accent + '80', overflow: 'hidden' }]}
+                hitSlop={4}
+              >
+                {roleAvatarUrl ? (
+                  <Image source={{ uri: roleAvatarUrl }} style={StyleSheet.absoluteFillObject} contentFit="cover" transition={200} />
+                ) : (
+                  <LinearGradient colors={[accent + '55', accent + '22']} style={styles.headerAvatarGradient}>
+                    <Text style={styles.headerEmoji}>{emoji}</Text>
+                  </LinearGradient>
+                )}
+                <View style={[styles.onlineDot, { backgroundColor: Colors.success, borderColor: 'rgba(0,0,0,0.6)' }]} />
+              </Pressable>
+
+              {/* Name + level */}
+              <View style={styles.headerInfo}>
+                <View style={styles.headerNameRow}>
+                  <Text style={styles.headerName} numberOfLines={1}>{roleName}</Text>
+                  <View style={[styles.levelBadge, { backgroundColor: accent + '30', borderColor: accent + '60' }]}>
+                    <Text style={[styles.levelText, { color: accent }]}>Ур.1</Text>
+                  </View>
+                </View>
+                {roleDesc ? (
+                  <Text style={styles.headerDesc} numberOfLines={1}>{roleDesc}</Text>
+                ) : (
+                  <Text style={styles.headerStatus}>● Без ограничений</Text>
+                )}
+              </View>
+
+              {/* Crystals + model */}
+              <View style={styles.headerRight}>
+                <Pressable
+                  onPress={() => { setShowModelPicker(true); showUI(); }}
+                  style={styles.crystalBtn}
+                >
+                  <Text style={styles.crystalIcon}>💎</Text>
+                  <Text style={styles.crystalCount}>{CRYSTAL_COUNT.toLocaleString('ru')}</Text>
+                </Pressable>
+                {wallpaperLoading && <ActivityIndicator size="small" color={accent} style={{ marginLeft: 4 }} />}
+              </View>
+            </View>
+          </BlurView>
+        </Animated.View>
+
+        {/* ── MESSAGES ── */}
+        <KeyboardAvoidingView
+          style={styles.chatArea}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          keyboardVerticalOffset={0}
+        >
           {loadingMessages ? (
             <View style={styles.loadingWrap}>
-              <ActivityIndicator color={Colors.primary} size="large" />
+              <ActivityIndicator color={accent} size="large" />
+              <Text style={styles.loadingText}>Загрузка...</Text>
             </View>
           ) : (
             <FlatList
               ref={flatRef}
               data={messages}
               keyExtractor={(item) => item.id}
-              contentContainerStyle={styles.messageList}
+              contentContainerStyle={[styles.messageList, { paddingTop: insets.top + 80, paddingBottom: 90 + insets.bottom }]}
               showsVerticalScrollIndicator={false}
+              onScrollBeginDrag={showUI}
               ListEmptyComponent={
                 <View style={styles.emptyChat}>
-                  {wallpaperUrl ? (
-                    <View style={styles.walpaperPreviewWrap}>
+                  {roleAvatarUrl || wallpaperUrl ? (
+                    <View style={[styles.portraitPreview, { borderColor: accent + '60' }]}>
                       <Image
-                        source={{ uri: wallpaperUrl }}
-                        style={StyleSheet.absoluteFillObject as any}
+                        source={{ uri: roleAvatarUrl || wallpaperUrl! }}
+                        style={styles.portraitImage}
                         contentFit="cover"
                         transition={400}
                       />
                       <LinearGradient
-                        colors={['transparent', Colors.background + 'CC']}
+                        colors={['transparent', 'rgba(13,13,26,0.85)']}
                         style={StyleSheet.absoluteFillObject}
                       />
-                      <Text style={styles.walpaperPreviewEmoji}>{emoji}</Text>
+                      {!roleAvatarUrl && <Text style={styles.portraitEmoji}>{emoji}</Text>}
                     </View>
                   ) : (
-                    <Text style={styles.emptyChatEmoji}>{emoji}</Text>
+                    <LinearGradient
+                      colors={[accent + '33', accent + '11']}
+                      style={styles.emptyEmojiWrap}
+                    >
+                      <Text style={styles.emptyEmoji}>{emoji}</Text>
+                    </LinearGradient>
                   )}
-                  <Text style={styles.emptyChatText}>Начните диалог с {roleName}</Text>
-                  <Text style={styles.emptyChatHint}>
-                    Напишите что угодно — или попросите{'\n'}«нарисуй...» для генерации изображений
-                  </Text>
-                  <Text style={styles.modelHint}>Модель: {currentModelInfo.icon} {currentModelInfo.label}</Text>
+                  <Text style={styles.emptyTitle}>{roleName}</Text>
+                  {roleDesc ? <Text style={styles.emptyDesc}>{roleDesc}</Text> : null}
+                  <View style={[styles.emptyHintCard, { borderColor: accent + '40' }]}>
+                    <BlurView intensity={40} tint="dark" style={StyleSheet.absoluteFillObject as any} />
+                    <Text style={styles.emptyHintText}>
+                      Напишите что угодно — или «нарисуй...»{'\n'}для генерации изображений
+                    </Text>
+                  </View>
                 </View>
               }
               renderItem={({ item }) => (
@@ -323,108 +364,213 @@ export default function ChatScreen() {
                   roleEmoji={emoji}
                   roleAvatarUrl={roleAvatarUrl || undefined}
                   accentColor={accent}
+                  glassMode
                   onRegenerate={handleRegenerate}
                   onSaveMemory={handleSaveMemory}
+                  onPress={showUI}
                 />
               )}
             />
           )}
-        </View>
 
-        {/* Input */}
-        <View style={[styles.inputBar, { paddingBottom: insets.bottom + 8 }]}>
-          <View style={styles.inputWrap}>
-            <TextInput
-              style={styles.input}
-              value={input}
-              onChangeText={setInput}
-              placeholder="Написать сообщение..."
-              placeholderTextColor={Colors.textMuted}
-              multiline
-              maxLength={4000}
-              returnKeyType="default"
-            />
+          {/* ── FOOTER ── */}
+          <Animated.View style={[styles.footer, { paddingBottom: insets.bottom + 4 }, footerStyle]}>
+            <BlurView intensity={70} tint="dark" style={styles.footerBlur}>
+              {/* Quick action row */}
+              <View style={styles.quickActions}>
+                <Pressable
+                  onPress={() => { setShowModePicker(true); showUI(); }}
+                  style={[styles.quickBtn, { borderColor: accent + '60', backgroundColor: accent + '18' }]}
+                >
+                  <Text style={styles.quickBtnIcon}>{currentMode.icon}</Text>
+                  <Text style={[styles.quickBtnLabel, { color: accent }]}>{currentMode.label}</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => { showAlert('Голосовой звонок', 'Функция в разработке'); showUI(); }}
+                  style={styles.quickBtn}
+                >
+                  <Ionicons name="call-outline" size={16} color="rgba(255,255,255,0.7)" />
+                  <Text style={styles.quickBtnLabel}>Звонок</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={handleImageRequest}
+                  style={styles.quickBtn}
+                >
+                  <Ionicons name="image-outline" size={16} color="rgba(255,255,255,0.7)" />
+                  <Text style={styles.quickBtnLabel}>Рисунок</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => { setShowModelPicker(true); showUI(); }}
+                  style={styles.quickBtn}
+                >
+                  <Text style={styles.quickBtnIcon}>{currentModelInfo.icon}</Text>
+                  <Text style={styles.quickBtnLabel} numberOfLines={1}>
+                    {currentModelInfo.label.split(' ').pop()}
+                  </Text>
+                </Pressable>
+              </View>
+
+              {/* Input row */}
+              <View style={styles.inputRow}>
+                <Pressable
+                  onPress={() => { showAlert('Голосовой ввод', 'Функция в разработке'); showUI(); }}
+                  style={styles.inputIconBtn}
+                  hitSlop={8}
+                >
+                  <Ionicons name="mic-outline" size={20} color="rgba(255,255,255,0.5)" />
+                </Pressable>
+
+                <View style={[styles.inputPill, { borderColor: 'rgba(255,255,255,0.12)' }]}>
+                  <TextInput
+                    style={styles.inputText}
+                    value={input}
+                    onChangeText={setInput}
+                    onFocus={showUI}
+                    placeholder="Написать сообщение..."
+                    placeholderTextColor="rgba(255,255,255,0.3)"
+                    multiline
+                    maxLength={4000}
+                  />
+                </View>
+
+                <Pressable
+                  onPress={handleSend}
+                  disabled={!input.trim() || sending}
+                  style={({ pressed }) => [styles.sendBtn, pressed && { opacity: 0.8 }]}
+                >
+                  <LinearGradient
+                    colors={input.trim() && !sending ? [accent, Colors.accent] : ['rgba(255,255,255,0.08)', 'rgba(255,255,255,0.08)']}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={styles.sendBtnGrad}
+                  >
+                    {sending ? (
+                      <ActivityIndicator color="#fff" size="small" />
+                    ) : (
+                      <Ionicons name="send" size={18} color={input.trim() ? '#fff' : 'rgba(255,255,255,0.3)'} />
+                    )}
+                  </LinearGradient>
+                </Pressable>
+              </View>
+            </BlurView>
+          </Animated.View>
+        </KeyboardAvoidingView>
+
+        {/* ── MODEL PICKER ── */}
+        <Modal visible={showModelPicker} transparent animationType="slide" onRequestClose={() => setShowModelPicker(false)}>
+          <View style={styles.sheetOverlay}>
+            <Pressable style={StyleSheet.absoluteFillObject} onPress={() => setShowModelPicker(false)} />
+            <View style={styles.sheet}>
+              <BlurView intensity={80} tint="dark" style={StyleSheet.absoluteFillObject as any} />
+              <View style={styles.sheetHandle} />
+              <Text style={styles.sheetTitle}>Модель ИИ</Text>
+              <Text style={styles.sheetSub}>Применяется к этому чату</Text>
+              <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 380 }}>
+                {MODELS.map((m) => {
+                  const selected = m.id === currentModel;
+                  return (
+                    <Pressable
+                      key={m.id}
+                      onPress={() => handleSelectModel(m.id)}
+                      style={({ pressed }) => [
+                        styles.sheetItem,
+                        selected && { borderColor: accent, backgroundColor: accent + '18' },
+                        pressed && { opacity: 0.8 },
+                      ]}
+                    >
+                      <Text style={styles.sheetItemIcon}>{m.icon}</Text>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.sheetItemLabel, selected && { color: accent }]}>{m.label}</Text>
+                        <Text style={styles.sheetItemDesc}>{m.desc}</Text>
+                      </View>
+                      {selected && <Ionicons name="checkmark-circle" size={20} color={accent} />}
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
           </View>
-          <Pressable
-            onPress={handleSend}
-            disabled={!input.trim() || sending}
-            style={({ pressed }) => [styles.sendBtn, pressed && { opacity: 0.8 }]}
-          >
-            <LinearGradient
-              colors={input.trim() && !sending ? [Colors.primary, Colors.accent] : [Colors.surfaceHigh, Colors.surfaceHigh]}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={styles.sendBtnGradient}
-            >
-              {sending ? (
-                <ActivityIndicator color="#fff" size="small" />
-              ) : (
-                <Ionicons name="send" size={18} color={input.trim() ? '#fff' : Colors.textMuted} />
-              )}
-            </LinearGradient>
-          </Pressable>
-        </View>
-      </KeyboardAvoidingView>
+        </Modal>
 
-      {/* Model picker modal */}
-      <Modal
-        visible={showModelPicker}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowModelPicker(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <Pressable style={StyleSheet.absoluteFillObject} onPress={() => setShowModelPicker(false)} />
-          <View style={styles.modelSheet}>
-            <View style={styles.modalHandle} />
-            <Text style={styles.modalTitle}>Выбор модели</Text>
-            <Text style={styles.modalSub}>Модель будет применена к этому чату</Text>
-            <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 380 }}>
-              {MODELS.map((m) => {
-                const isSelected = m.id === currentModel;
+        {/* ── MODE PICKER ── */}
+        <Modal visible={showModePicker} transparent animationType="slide" onRequestClose={() => setShowModePicker(false)}>
+          <View style={styles.sheetOverlay}>
+            <Pressable style={StyleSheet.absoluteFillObject} onPress={() => setShowModePicker(false)} />
+            <View style={styles.sheet}>
+              <BlurView intensity={80} tint="dark" style={StyleSheet.absoluteFillObject as any} />
+              <View style={styles.sheetHandle} />
+              <Text style={styles.sheetTitle}>Режим чата</Text>
+              <Text style={styles.sheetSub}>Определяет стиль и поведение персонажа</Text>
+              {MODES.map((mode) => {
+                const selected = mode.id === currentMode.id;
                 return (
                   <Pressable
-                    key={m.id}
-                    onPress={() => handleSelectModel(m.id)}
+                    key={mode.id}
+                    onPress={() => { setCurrentMode(mode); setShowModePicker(false); }}
                     style={({ pressed }) => [
-                      styles.modelItem,
-                      isSelected && { borderColor: accent, backgroundColor: accent + '15' },
+                      styles.sheetItem,
+                      selected && { borderColor: accent, backgroundColor: accent + '18' },
                       pressed && { opacity: 0.8 },
                     ]}
                   >
-                    <Text style={styles.modelItemIcon}>{m.icon}</Text>
-                    <View style={styles.modelItemInfo}>
-                      <Text style={[styles.modelItemLabel, isSelected && { color: accent }]}>{m.label}</Text>
-                      <Text style={styles.modelItemDesc}>{m.desc}</Text>
-                    </View>
-                    {isSelected && (
-                      <Ionicons name="checkmark-circle" size={20} color={accent} />
-                    )}
+                    <Text style={styles.sheetItemIcon}>{mode.icon}</Text>
+                    <Text style={[styles.sheetItemLabel, selected && { color: accent }]}>{mode.label}</Text>
+                    {selected && <Ionicons name="checkmark-circle" size={20} color={accent} />}
                   </Pressable>
                 );
               })}
-            </ScrollView>
+            </View>
           </View>
-        </View>
-      </Modal>
-    </View>
+        </Modal>
+      </View>
+    </TouchableWithoutFeedback>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  root: {
     flex: 1,
     backgroundColor: Colors.background,
   },
+  wallpaperFull: {
+    ...StyleSheet.absoluteFillObject,
+    width: SCREEN_W,
+    height: SCREEN_H,
+  },
+  overlay: {
+    ...StyleSheet.absoluteFillObject,
+  },
+  topGlow: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 200,
+  },
+
+  // Header
   header: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 10,
+    overflow: 'hidden',
+  },
+  headerBlur: {
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255,255,255,0.08)',
+  },
+  headerInner: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: Spacing.md,
-    paddingBottom: Spacing.md,
-    borderBottomWidth: 1,
-    borderBottomColor: Colors.border,
-    backgroundColor: Colors.surface,
-    gap: Spacing.sm,
+    paddingBottom: 10,
+    paddingTop: 4,
+    gap: 10,
   },
   backBtn: {
     width: 36,
@@ -432,204 +578,318 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 18,
+    backgroundColor: 'rgba(255,255,255,0.08)',
   },
-  roleAvatar: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+  headerAvatar: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 2,
+    overflow: 'hidden',
+    flexShrink: 0,
+  },
+  headerAvatarGradient: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
   },
-  roleEmoji: { fontSize: 22 },
+  headerEmoji: { fontSize: 20 },
   onlineDot: {
     position: 'absolute',
-    bottom: 1,
-    right: 1,
-    width: 10,
-    height: 10,
+    bottom: 2,
+    right: 2,
+    width: 9,
+    height: 9,
     borderRadius: 5,
     borderWidth: 2,
-    borderColor: Colors.surface,
   },
   headerInfo: { flex: 1 },
-  roleName: {
+  headerNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  headerName: {
     fontSize: Typography.md,
     fontWeight: Typography.semiBold,
-    color: Colors.textPrimary,
+    color: '#fff',
+    includeFontPadding: false,
+    flexShrink: 1,
+  },
+  levelBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+    flexShrink: 0,
+  },
+  levelText: {
+    fontSize: Typography.xs - 1,
+    fontWeight: Typography.bold,
     includeFontPadding: false,
   },
-  roleStatus: {
+  headerDesc: {
+    fontSize: Typography.xs,
+    color: 'rgba(255,255,255,0.45)',
+    marginTop: 2,
+    includeFontPadding: false,
+  },
+  headerStatus: {
     fontSize: Typography.xs,
     color: Colors.success,
-    marginTop: 1,
+    marginTop: 2,
     includeFontPadding: false,
   },
-  modelBtn: {
+  headerRight: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 6,
-    borderRadius: BorderRadius.md,
-    backgroundColor: Colors.surfaceElevated,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    maxWidth: 80,
+    flexShrink: 0,
   },
-  modelBtnIcon: { fontSize: 13 },
-  modelBtnLabel: {
+  crystalBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderRadius: BorderRadius.full,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
+  },
+  crystalIcon: { fontSize: 13 },
+  crystalCount: {
     fontSize: Typography.xs,
-    color: Colors.textSecondary,
-    fontWeight: Typography.medium,
+    color: 'rgba(255,255,255,0.85)',
+    fontWeight: Typography.semiBold,
     includeFontPadding: false,
+  },
+
+  // Chat area
+  chatArea: {
+    flex: 1,
   },
   loadingWrap: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: Spacing.md,
+  },
+  loadingText: {
+    color: 'rgba(255,255,255,0.4)',
+    fontSize: Typography.sm,
+    includeFontPadding: false,
   },
   messageList: {
-    paddingTop: Spacing.md,
-    paddingBottom: Spacing.md,
     flexGrow: 1,
   },
+
+  // Empty state
   emptyChat: {
-    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingTop: 40,
+    paddingBottom: 120,
     paddingHorizontal: Spacing.xl,
-    paddingTop: Spacing.xxl,
+    gap: Spacing.md,
   },
-  emptyChatEmoji: { fontSize: 72, marginBottom: Spacing.md },
-  emptyChatText: {
-    fontSize: Typography.lg,
-    fontWeight: Typography.semiBold,
-    color: Colors.textPrimary,
-    textAlign: 'center',
-    includeFontPadding: false,
-    marginTop: Spacing.lg,
-  },
-  emptyChatHint: {
-    fontSize: Typography.sm,
-    color: Colors.textSecondary,
-    textAlign: 'center',
-    marginTop: Spacing.sm,
-    lineHeight: Typography.sm * 1.6,
-    includeFontPadding: false,
-  },
-  modelHint: {
-    fontSize: Typography.xs,
-    color: Colors.textMuted,
-    marginTop: Spacing.md,
-    includeFontPadding: false,
-  },
-  walpaperPreviewWrap: {
-    width: 180,
-    height: 240,
-    borderRadius: BorderRadius.xl,
+  portraitPreview: {
+    width: 160,
+    height: 210,
+    borderRadius: 24,
     overflow: 'hidden',
+    borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'flex-end',
     ...Shadows.lg,
   },
-  walpaperPreviewEmoji: {
-    fontSize: 64,
-    marginBottom: Spacing.md,
-    zIndex: 1,
+  portraitImage: {
+    ...StyleSheet.absoluteFillObject as any,
   },
-  inputBar: {
+  portraitEmoji: {
+    fontSize: 52,
+    marginBottom: Spacing.md,
+    zIndex: 2,
+  },
+  emptyEmojiWrap: {
+    width: 110,
+    height: 110,
+    borderRadius: 55,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyEmoji: { fontSize: 56 },
+  emptyTitle: {
+    fontSize: Typography.xl,
+    fontWeight: Typography.bold,
+    color: '#fff',
+    textAlign: 'center',
+    includeFontPadding: false,
+    marginTop: 4,
+  },
+  emptyDesc: {
+    fontSize: Typography.sm,
+    color: 'rgba(255,255,255,0.5)',
+    textAlign: 'center',
+    lineHeight: Typography.sm * 1.6,
+    includeFontPadding: false,
+  },
+  emptyHintCard: {
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    overflow: 'hidden',
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    marginTop: 4,
+  },
+  emptyHintText: {
+    fontSize: Typography.xs,
+    color: 'rgba(255,255,255,0.45)',
+    textAlign: 'center',
+    lineHeight: Typography.xs * 1.6,
+    includeFontPadding: false,
+    zIndex: 2,
+  },
+
+  // Footer
+  footer: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    zIndex: 10,
+    overflow: 'hidden',
+  },
+  footerBlur: {
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255,255,255,0.08)',
+    paddingTop: 10,
+  },
+  quickActions: {
+    flexDirection: 'row',
+    paddingHorizontal: Spacing.md,
+    gap: 8,
+    marginBottom: 8,
+  },
+  quickBtn: {
+    flex: 1,
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 7,
+    borderRadius: BorderRadius.md,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.10)',
+    gap: 3,
+    minWidth: 0,
+  },
+  quickBtnIcon: { fontSize: 15 },
+  quickBtnLabel: {
+    fontSize: 10,
+    color: 'rgba(255,255,255,0.6)',
+    fontWeight: Typography.medium,
+    includeFontPadding: false,
+  },
+  inputRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     paddingHorizontal: Spacing.md,
-    paddingTop: Spacing.sm,
-    borderTopWidth: 1,
-    borderTopColor: Colors.border,
-    backgroundColor: Colors.surface,
-    gap: Spacing.sm,
+    paddingBottom: 8,
+    gap: 8,
   },
-  inputWrap: {
+  inputIconBtn: {
+    width: 40,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  inputPill: {
     flex: 1,
-    backgroundColor: Colors.surfaceElevated,
-    borderRadius: BorderRadius.xl,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderRadius: 22,
     borderWidth: 1,
-    borderColor: Colors.border,
     paddingHorizontal: Spacing.md,
     paddingVertical: Platform.OS === 'ios' ? 10 : 6,
     minHeight: 44,
     maxHeight: 120,
+    justifyContent: 'center',
   },
-  input: {
+  inputText: {
     fontSize: Typography.md,
-    color: Colors.textPrimary,
+    color: '#fff',
     includeFontPadding: false,
   },
-  sendBtn: { marginBottom: 2 },
-  sendBtnGradient: {
+  sendBtn: { flexShrink: 0 },
+  sendBtnGrad: {
     width: 44,
     height: 44,
     borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  // Model picker
-  modalOverlay: {
+
+  // Bottom sheets
+  sheetOverlay: {
     flex: 1,
     justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0,0,0,0.5)',
   },
-  modelSheet: {
-    backgroundColor: Colors.surface,
-    borderTopLeftRadius: BorderRadius.xxl,
-    borderTopRightRadius: BorderRadius.xxl,
+  sheet: {
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
     padding: Spacing.lg,
     paddingBottom: Spacing.xxl,
     borderTopWidth: 1,
-    borderColor: Colors.border,
+    borderColor: 'rgba(255,255,255,0.1)',
+    overflow: 'hidden',
+    backgroundColor: 'rgba(13,13,26,0.6)',
   },
-  modalHandle: {
+  sheetHandle: {
     width: 40,
     height: 4,
     borderRadius: 2,
-    backgroundColor: Colors.border,
+    backgroundColor: 'rgba(255,255,255,0.2)',
     alignSelf: 'center',
     marginBottom: Spacing.lg,
   },
-  modalTitle: {
+  sheetTitle: {
     fontSize: Typography.xl,
     fontWeight: Typography.bold,
-    color: Colors.textPrimary,
+    color: '#fff',
     includeFontPadding: false,
   },
-  modalSub: {
+  sheetSub: {
     fontSize: Typography.sm,
-    color: Colors.textSecondary,
+    color: 'rgba(255,255,255,0.45)',
     marginTop: 4,
     marginBottom: Spacing.lg,
     includeFontPadding: false,
   },
-  modelItem: {
+  sheetItem: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.md,
     paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.md,
+    paddingVertical: 14,
     borderRadius: BorderRadius.md,
     borderWidth: 1,
-    borderColor: Colors.border,
-    backgroundColor: Colors.surfaceElevated,
-    marginBottom: Spacing.sm,
+    borderColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: 'rgba(255,255,255,0.04)',
+    marginBottom: 8,
   },
-  modelItemIcon: { fontSize: 22 },
-  modelItemInfo: { flex: 1 },
-  modelItemLabel: {
+  sheetItemIcon: { fontSize: 22 },
+  sheetItemLabel: {
     fontSize: Typography.md,
     fontWeight: Typography.semiBold,
-    color: Colors.textPrimary,
+    color: '#fff',
     includeFontPadding: false,
+    flex: 1,
   },
-  modelItemDesc: {
+  sheetItemDesc: {
     fontSize: Typography.xs,
-    color: Colors.textMuted,
+    color: 'rgba(255,255,255,0.35)',
     marginTop: 2,
     includeFontPadding: false,
   },
