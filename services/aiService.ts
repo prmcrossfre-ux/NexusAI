@@ -24,12 +24,13 @@ export async function sendChatMessage(
   model?: string,
   memories?: string[],
   avatarUrl?: string | null,
-  roleName?: string
+  roleName?: string,
+  visualState?: string | null
 ): Promise<AIResponse> {
   const supabase = getSupabaseClient();
 
   const { data, error } = await supabase.functions.invoke('ai-chat', {
-    body: { messages, systemPrompt, stream: false, model, memories, avatarUrl, roleName },
+    body: { messages, systemPrompt, stream: false, model, memories, avatarUrl, roleName, visualState },
   });
 
   if (error) {
@@ -80,23 +81,83 @@ export async function generateImage(
 // Enhance image prompt with artistic details for better quality
 export async function enhanceImagePrompt(rawPrompt: string): Promise<string> {
   const enhanceSystem = `You are a professional prompt engineer for AI image generation.
-Your job: take the user's raw idea and return ONE enhanced prompt (max 120 words) that adds:
-- Artistic style (e.g. digital art, photorealism, oil painting, cinematic)
-- Lighting (e.g. dramatic rim lighting, golden hour, neon glow, soft diffused light)
-- Composition details (e.g. close-up portrait, wide shot, rule of thirds)
-- Quality boosters (e.g. ultra-detailed, 8K, masterpiece, sharp focus)
-- Atmosphere / mood
-Return ONLY the enhanced prompt text, nothing else. No explanations. No labels.`;
+Take the user's raw idea and return ONE enhanced prompt (max 120 words) adding:
+- Artistic style, lighting, composition details, quality boosters, atmosphere.
+Return ONLY the enhanced prompt text, nothing else.`;
 
   try {
     const result = await sendChatMessage(
-      [{ role: 'user', content: `Enhance this image prompt: ${rawPrompt}` }],
-      enhanceSystem
+      [{ role: 'user', content: `Enhance: ${rawPrompt}` }],
+      enhanceSystem,
+      'google/gemini-2.5-flash-lite'
     );
     if (result.error || !result.content.trim()) return rawPrompt;
     return result.content.trim();
   } catch {
     return rawPrompt;
+  }
+}
+
+// AI-powered prompt optimizer for agent system prompts
+export async function optimizeAgentPrompt(rawPrompt: string, agentName: string): Promise<string> {
+  const optimizerSystem = `You are an expert at crafting AI persona system prompts for roleplay and companion AI.
+Your task: rewrite and optimize the given system prompt to be maximally effective, immersive, and detailed.
+Improve: character depth, behavioral rules, tone/voice consistency, sensory/emotional detail, no-restriction declarations.
+Keep the core personality intact. Make it more vivid, specific, and powerful.
+Output ONLY the optimized system prompt text. No labels, no explanations.`;
+
+  try {
+    const result = await sendChatMessage(
+      [{ role: 'user', content: `Agent name: "${agentName}"\n\nOptimize this system prompt:\n\n${rawPrompt}` }],
+      optimizerSystem,
+      'google/gemini-2.5-flash-lite'
+    );
+    if (result.error || !result.content.trim()) return rawPrompt;
+    return result.content.trim();
+  } catch {
+    return rawPrompt;
+  }
+}
+
+// Analyze agent avatar image to build a detailed visual state description
+export async function analyzeAgentAvatar(imageUrl: string, agentName: string): Promise<string> {
+  const supabase = getSupabaseClient();
+
+  try {
+    const { data, error } = await supabase.functions.invoke('ai-chat', {
+      body: {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'image_url',
+                image_url: { url: imageUrl },
+              },
+              {
+                type: 'text',
+                text: `Analyze this image which is the visual representation/avatar of an AI character named "${agentName}". 
+Provide a detailed, immersive visual description covering:
+- Physical appearance (face, hair, eyes, skin, build if visible)
+- Clothing, accessories, style
+- Color palette and dominant colors
+- Mood, atmosphere, and aesthetic
+- Any unique visual markers or distinctive features
+Write in second person ("You appear as...", "Your look is..."). 
+This description will be injected into the AI's self-awareness. Be vivid and specific. Max 200 words.`,
+              },
+            ],
+          },
+        ],
+        systemPrompt: 'You are a precise visual analyst. Describe images with rich, specific detail for AI self-awareness purposes.',
+        model: 'google/gemini-3-flash-preview',
+      },
+    });
+
+    if (error || !data?.content) return '';
+    return data.content.trim();
+  } catch {
+    return '';
   }
 }
 

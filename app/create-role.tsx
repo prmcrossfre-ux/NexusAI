@@ -14,6 +14,7 @@ import { useRoles } from '@/hooks/useRoles';
 import { useAlert } from '@/template/ui';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '@/constants/theme';
 import { uploadAvatar } from '@/services/storageService';
+import { optimizeAgentPrompt } from '@/services/aiService';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const EMOJI_PRESETS = ['🤖', '😈', '🧠', '🎨', '👻', '🦊', '🐉', '🌙', '⚡', '🔥', '💀', '🎭', '👁️', '🌌', '🧬'];
@@ -32,6 +33,7 @@ export default function CreateRoleScreen() {
   const [emoji, setEmoji] = useState('🤖');
   const [color, setColor] = useState(Colors.primary);
   const [saving, setSaving] = useState(false);
+  const [optimizing, setOptimizing] = useState(false);
 
   // Avatar states
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
@@ -85,7 +87,6 @@ export default function CreateRoleScreen() {
       if (!result.canceled && result.assets[0]) {
         const asset = result.assets[0];
         if (asset.base64) {
-          // Approximate byte size from base64 length
           const approxBytes = asset.base64.length * 0.75;
           if (approxBytes > 5 * 1024 * 1024) {
             showAlert('Файл слишком большой', 'Максимальный размер аватара: 5 МБ');
@@ -107,6 +108,24 @@ export default function CreateRoleScreen() {
     setAvatarUrl(null);
   };
 
+  // AI prompt optimizer
+  const handleOptimizePrompt = async () => {
+    if (!systemPrompt.trim()) {
+      showAlert('Введите промпт', 'Сначала напишите базовый системный промпт для оптимизации');
+      return;
+    }
+    const agentName = name.trim() || 'AI Agent';
+    setOptimizing(true);
+    try {
+      const optimized = await optimizeAgentPrompt(systemPrompt, agentName);
+      setSystemPrompt(optimized);
+    } catch {
+      showAlert('Ошибка', 'Не удалось оптимизировать промпт');
+    } finally {
+      setOptimizing(false);
+    }
+  };
+
   const handleSave = async () => {
     if (!name.trim()) {
       showAlert('Укажите имя роли');
@@ -120,7 +139,6 @@ export default function CreateRoleScreen() {
     try {
       let finalAvatarUrl: string | null = avatarUrl;
 
-      // Upload new avatar if picked
       if (localImageBase64) {
         const uploadResult = await uploadAvatar(localImageBase64, localImageMime);
         if (uploadResult.error) {
@@ -137,12 +155,12 @@ export default function CreateRoleScreen() {
         avatar_emoji: emoji,
         accent_color: color,
         avatar_url: finalAvatarUrl,
+        // Reset visual_state when avatar changes so it gets re-analyzed
+        visual_state: localImageBase64 ? null : (editingRole?.visual_state ?? null),
       };
 
       if (isEditing && editingRole) {
         await editRole(editingRole.id, roleData);
-        // If avatar changed, update the wallpaper cache with the new image
-        // so the chat immediately reflects the new look
         if (finalAvatarUrl) {
           await AsyncStorage.setItem(`wallpaper_${editingRole.id}`, finalAvatarUrl);
         } else {
@@ -171,7 +189,7 @@ export default function CreateRoleScreen() {
         <Text style={styles.headerTitle}>{isEditing ? 'Редактировать роль' : 'Новая роль'}</Text>
         <Pressable
           onPress={handleSave}
-          disabled={saving}
+          disabled={saving || optimizing}
           style={({ pressed }) => [styles.saveBtn, pressed && { opacity: 0.8 }]}
         >
           <LinearGradient
@@ -197,6 +215,7 @@ export default function CreateRoleScreen() {
           style={{ flex: 1 }}
           contentContainerStyle={styles.content}
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
         >
           {/* Avatar preview + picker */}
           <View style={styles.preview}>
@@ -216,7 +235,6 @@ export default function CreateRoleScreen() {
                   <Text style={styles.previewEmoji}>{emoji}</Text>
                 </View>
               )}
-              {/* Camera badge */}
               <View style={[styles.cameraBadge, { backgroundColor: color }]}>
                 <Ionicons name="camera" size={13} color="#fff" />
               </View>
@@ -279,14 +297,38 @@ export default function CreateRoleScreen() {
             onChangeText={setDescription}
             placeholder="Кто это и что умеет"
             placeholderTextColor={Colors.textMuted}
-            maxLength={120}
+            maxLength={200}
           />
 
-          {/* System prompt */}
-          <Text style={styles.label}>Системный промпт *</Text>
-          <Text style={styles.hint}>
-            Опишите характер, поведение, ограничения (или их отсутствие) для этой роли
-          </Text>
+          {/* System prompt — no character limit */}
+          <View style={styles.promptHeader}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.label}>Системный промпт *</Text>
+              <Text style={styles.hint}>
+                Опишите характер, поведение и ограничения (или их отсутствие). Без ограничений по символам.
+              </Text>
+            </View>
+            {/* AI Optimize button */}
+            <Pressable
+              onPress={handleOptimizePrompt}
+              disabled={optimizing || !systemPrompt.trim()}
+              style={({ pressed }) => [
+                styles.optimizeBtn,
+                { borderColor: color + '80', backgroundColor: color + '18' },
+                (pressed || optimizing) && { opacity: 0.7 },
+                !systemPrompt.trim() && { opacity: 0.35 },
+              ]}
+            >
+              {optimizing ? (
+                <ActivityIndicator size="small" color={color} />
+              ) : (
+                <>
+                  <Ionicons name="sparkles-outline" size={14} color={color} />
+                  <Text style={[styles.optimizeBtnText, { color }]}>ИИ оптимизация</Text>
+                </>
+              )}
+            </Pressable>
+          </View>
           <TextInput
             style={[styles.textInput, styles.promptInput]}
             value={systemPrompt}
@@ -294,10 +336,9 @@ export default function CreateRoleScreen() {
             placeholder="You are a... Describe the AI persona in detail. Respond in the user's language."
             placeholderTextColor={Colors.textMuted}
             multiline
-            maxLength={2000}
             textAlignVertical="top"
           />
-          <Text style={styles.charCount}>{systemPrompt.length}/2000</Text>
+          <Text style={styles.charCount}>{systemPrompt.length} символов</Text>
         </ScrollView>
       </KeyboardAvoidingView>
     </View>
@@ -469,8 +510,31 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
     includeFontPadding: false,
   },
+  promptHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: Spacing.sm,
+    marginTop: Spacing.md,
+  },
+  optimizeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 7,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+    flexShrink: 0,
+    marginBottom: Spacing.sm,
+    minHeight: 34,
+  },
+  optimizeBtnText: {
+    fontSize: Typography.xs,
+    fontWeight: Typography.semiBold,
+    includeFontPadding: false,
+  },
   promptInput: {
-    minHeight: 140,
+    minHeight: 160,
     paddingTop: Spacing.md,
   },
   hint: {

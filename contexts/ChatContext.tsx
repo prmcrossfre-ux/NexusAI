@@ -172,7 +172,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
       const avatarUrl = chatSnapshot.role?.avatar_url ?? null;
       const roleName = chatSnapshot.role?.name;
-      const result = await sendChatMessage(historyMessages, systemPrompt, model, memoryTexts, avatarUrl, roleName);
+      const visualState = chatSnapshot.role?.visual_state ?? null;
+      const result = await sendChatMessage(historyMessages, systemPrompt, model, memoryTexts, avatarUrl, roleName, visualState);
       setMessages((prev) => prev.filter((m) => m.id !== 'thinking'));
 
       if (result.error) {

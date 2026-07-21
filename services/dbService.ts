@@ -9,6 +9,7 @@ export interface Role {
   avatar_emoji: string;
   accent_color: string;
   avatar_url?: string | null;
+  visual_state?: string | null; // AI-analyzed visual description of the avatar
   created_at: string;
 }
 
