@@ -2,6 +2,8 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { corsHeaders } from '../_shared/cors.ts';
 
+let apiKeyRotationIndex = 0;
+
 function normalizeAiErrorMessage(raw: string): string {
   let text = raw.trim();
 
@@ -40,18 +42,82 @@ function normalizeAiErrorMessage(raw: string): string {
   return normalized || 'AI service error';
 }
 
+function getProviderConfig() {
+  const openRouterKeys = (Deno.env.get('OPENROUTER_API_KEYS') ?? Deno.env.get('OPENROUTER_API_KEY') ?? '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+
+  if (openRouterKeys.length > 0) {
+    return {
+      provider: 'openrouter' as const,
+      keys: openRouterKeys,
+      baseUrl: Deno.env.get('OPENROUTER_BASE_URL')?.trim() || 'https://openrouter.ai/api/v1',
+      headers: {
+        'HTTP-Referer': Deno.env.get('APP_URL')?.trim() || 'https://localhost',
+        'X-Title': Deno.env.get('APP_NAME')?.trim() || 'NexusAI',
+      },
+    };
+  }
+
+  const legacyApiKey = Deno.env.get('ONSPACE_AI_API_KEY')?.trim();
+  const legacyBaseUrl = Deno.env.get('ONSPACE_AI_BASE_URL')?.trim();
+
+  if (!legacyApiKey || !legacyBaseUrl) {
+    throw new Error('No AI provider configured');
+  }
+
+  return {
+    provider: 'onspace' as const,
+    keys: [legacyApiKey],
+    baseUrl: legacyBaseUrl,
+    headers: {},
+  };
+}
+
+async function callProvider(endpoint: string, requestBody: Record<string, unknown>) {
+  const config = getProviderConfig();
+  const keys = config.keys;
+  let lastErrorText = '';
+
+  for (let attempt = 0; attempt < keys.length; attempt += 1) {
+    const keyIndex = (apiKeyRotationIndex + attempt) % keys.length;
+    const apiKey = keys[keyIndex];
+
+    const response = await fetch(`${config.baseUrl}${endpoint}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        ...config.headers,
+      },
+      body: JSON.stringify(requestBody),
+    });
+
+    if (response.ok) {
+      apiKeyRotationIndex = (keyIndex + 1) % keys.length;
+      return response;
+    }
+
+    const errText = await response.text();
+    lastErrorText = errText;
+
+    const shouldRetry = response.status === 401 || response.status === 403 || response.status === 402 || response.status === 429 || /insufficient balance|no balance|credit|quota exceeded|rate limit/i.test(errText);
+    if (!shouldRetry || attempt === keys.length - 1) {
+      apiKeyRotationIndex = (keyIndex + 1) % keys.length;
+      throw new Error(`AI API error: ${normalizeAiErrorMessage(errText)}`);
+    }
+  }
+
+  throw new Error(`AI API error: ${normalizeAiErrorMessage(lastErrorText || 'Unknown AI error')}`);
+}
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
 
   try {
-    const apiKey = Deno.env.get('ONSPACE_AI_API_KEY');
-    const baseUrl = Deno.env.get('ONSPACE_AI_BASE_URL');
-
-    if (!apiKey || !baseUrl) {
-      throw new Error('OnSpace AI not configured');
-    }
 
     const {
       messages,
@@ -86,25 +152,14 @@ serve(async (req) => {
 
     const finalSystemPrompt = `${uncensoredDirective}\n\n${systemPrompt ?? 'You are a helpful AI assistant.'}${memoryContext}${visualContext}`;
 
-    const response = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: model || 'google/gemini-2.5-flash-lite',
-        messages: [
-          { role: 'system', content: finalSystemPrompt },
-          ...(messages ?? []),
-        ],
-      }),
+    const response = await callProvider('/chat/completions', {
+      model: model || 'google/gemini-2.5-flash-lite',
+      messages: [
+        { role: 'system', content: finalSystemPrompt },
+        ...(messages ?? []),
+      ],
+      ...(getProviderConfig().provider === 'openrouter' ? { provider: { allow_fallbacks: true } } : {}),
     });
-
-    if (!response.ok) {
-      const errText = await response.text();
-      throw new Error(`AI API error: ${normalizeAiErrorMessage(errText)}`);
-    }
 
     const data = await response.json();
     const content = data.choices?.[0]?.message?.content ?? '';
