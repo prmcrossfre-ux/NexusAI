@@ -3,6 +3,44 @@ import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { corsHeaders } from '../_shared/cors.ts';
 
+function normalizeAiErrorMessage(raw: string): string {
+  let text = raw.trim();
+
+  try {
+    const parsed = JSON.parse(text);
+    if (typeof parsed === 'string') {
+      text = parsed;
+    } else if (parsed && typeof parsed === 'object') {
+      const nestedError = (parsed as { error?: unknown; message?: unknown }).error;
+      const nestedMessage = (parsed as { message?: unknown }).message;
+      text = typeof nestedError === 'string'
+        ? nestedError
+        : typeof nestedMessage === 'string'
+          ? nestedMessage
+          : text;
+    }
+  } catch {
+    // ignore non-JSON input
+  }
+
+  const normalized = text.replace(/^AI API error:\s*/i, '').trim().replace(/^['"]|['"]$/g, '');
+  const lower = normalized.toLowerCase();
+
+  if (lower.includes('insufficient balance') || lower.includes('no balance') || lower.includes('credit') || lower.includes('quota exceeded')) {
+    return 'У провайдера AI закончились кредитные средства или баланс. Повторите попытку позже или пополните баланс.';
+  }
+
+  if (lower.includes('rate limit') || lower.includes('429')) {
+    return 'Сервис AI временно перегружен. Повторите попытку позже.';
+  }
+
+  if (lower.includes('timeout') || lower.includes('timed out')) {
+    return 'Сервис AI не ответил вовремя. Повторите попытку.';
+  }
+
+  return normalized || 'AI service error';
+}
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -56,7 +94,7 @@ serve(async (req) => {
 
     if (!response.ok) {
       const errText = await response.text();
-      throw new Error(`AI API error: ${errText}`);
+      throw new Error(`AI API error: ${normalizeAiErrorMessage(errText)}`);
     }
 
     const data = await response.json();

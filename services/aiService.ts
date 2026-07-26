@@ -18,6 +18,58 @@ export interface ImageResponse {
   error?: string;
 }
 
+function normalizeAIErrorMessage(rawError: unknown): string {
+  let text = '';
+
+  if (typeof rawError === 'string') {
+    text = rawError;
+  } else if (rawError instanceof Error) {
+    text = rawError.message;
+  } else if (rawError && typeof rawError === 'object') {
+    const maybeText = (rawError as { message?: unknown; error?: unknown }).message;
+    const maybeError = (rawError as { error?: unknown }).error;
+    text = typeof maybeText === 'string' ? maybeText : typeof maybeError === 'string' ? maybeError : '';
+  }
+
+  if (!text) {
+    return 'Сервис AI временно недоступен.';
+  }
+
+  try {
+    const parsed = JSON.parse(text);
+    if (typeof parsed === 'string') {
+      text = parsed;
+    } else if (parsed && typeof parsed === 'object') {
+      const nestedError = (parsed as { error?: unknown; message?: unknown }).error;
+      const nestedMessage = (parsed as { message?: unknown }).message;
+      text = typeof nestedError === 'string'
+        ? nestedError
+        : typeof nestedMessage === 'string'
+          ? nestedMessage
+          : text;
+    }
+  } catch {
+    // ignore non-JSON text
+  }
+
+  const normalized = text.replace(/^AI API error:\s*/i, '').trim().replace(/^['"]|['"]$/g, '');
+  const lower = normalized.toLowerCase();
+
+  if (lower.includes('insufficient balance') || lower.includes('no balance') || lower.includes('credit') || lower.includes('quota exceeded')) {
+    return 'У провайдера AI закончились кредитные средства или баланс. Повторите попытку позже или пополните баланс.';
+  }
+
+  if (lower.includes('rate limit') || lower.includes('429')) {
+    return 'Сервис AI временно перегружен. Повторите попытку позже.';
+  }
+
+  if (lower.includes('timeout') || lower.includes('timed out')) {
+    return 'Сервис AI не ответил вовремя. Повторите попытку.';
+  }
+
+  return normalized || 'Сервис AI временно недоступен.';
+}
+
 export async function sendChatMessage(
   messages: ChatMessage[],
   systemPrompt: string,
@@ -43,7 +95,7 @@ export async function sendChatMessage(
         // ignore
       }
     }
-    return { content: '', error: errorMessage };
+    return { content: '', error: normalizeAIErrorMessage(errorMessage) };
   }
 
   return { content: data?.content ?? '' };
@@ -69,7 +121,7 @@ export async function generateImage(
         // ignore
       }
     }
-    return { imageUrl: '', error: errorMessage };
+    return { imageUrl: '', error: normalizeAIErrorMessage(errorMessage) };
   }
 
   return {
