@@ -18,6 +18,7 @@ interface Props {
   roleAvatarUrl?: string;
   accentColor?: string;
   glassMode?: boolean;
+  isStreaming?: boolean;
   onRegenerate?: (messageId: string) => void;
   onCopy?: (content: string) => void;
   onSaveMemory?: (content: string) => void;
@@ -30,13 +31,14 @@ function MessageBubble({
   roleAvatarUrl,
   accentColor = Colors.primary,
   glassMode = false,
+  isStreaming = false,
   onRegenerate,
   onCopy,
   onSaveMemory,
   onPress,
 }: Props) {
   const isUser = message.role === 'user';
-  const isThinking = message.id === 'thinking';
+  const isThinking = message.id === 'thinking' || (isStreaming && !message.content);
   const isImage = message.message_type === 'image';
   const [showActions, setShowActions] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -110,7 +112,12 @@ function MessageBubble({
               <View style={styles.glassBubble}>
                 <BlurView intensity={35} tint="dark" style={StyleSheet.absoluteFillObject as any} />
                 <View style={[styles.glassAccentLine, { backgroundColor: accentColor }]} />
-                <Text style={styles.aiText}>{message.content}</Text>
+                <Text style={styles.aiText}>
+                  {message.content}
+                  {isStreaming && message.content ? (
+                    <Text style={{ color: accentColor, opacity: 0.9 }}>▊</Text>
+                  ) : null}
+                </Text>
               </View>
             )}
           </Pressable>

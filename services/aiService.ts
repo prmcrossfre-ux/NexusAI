@@ -1,3 +1,4 @@
+
 // Powered by OnSpace.AI
 import { getSupabaseClient } from '@/template/core';
 import { FunctionsHttpError } from '@supabase/supabase-js';
@@ -55,20 +56,8 @@ function normalizeAIErrorMessage(rawError: unknown): string {
   const normalized = text.replace(/^AI API error:\s*/i, '').trim().replace(/^['"]|['"]$/g, '');
   const lower = normalized.toLowerCase();
 
-  if (lower.includes('insufficient balance') || lower.includes('no balance') || lower.includes('credit') || lower.includes('quota exceeded')) {
-    return 'У провайдера AI закончились кредитные средства или баланс. Повторите попытку позже или пополните баланс.';
-  }
-
-  if (lower.includes('rate limit') || lower.includes('429')) {
-    return 'Сервис AI временно перегружен. Повторите попытку позже.';
-  }
-
-  if (lower.includes('timeout') || lower.includes('timed out')) {
-    return 'Сервис AI не ответил вовремя. Повторите попытку.';
-  }
-
   return normalized || 'Сервис AI временно недоступен.';
-}
+} // Added missing closing brace here
 
 export async function sendChatMessage(
   messages: ChatMessage[],
@@ -99,6 +88,116 @@ export async function sendChatMessage(
   }
 
   return { content: data?.content ?? '' };
+}
+
+// Streaming chat — delivers tokens via callbacks as they arrive
+export async function sendChatMessageStream(
+  messages: ChatMessage[],
+  systemPrompt: string,
+  onChunk: (content: string) => void,
+  onDone: () => void,
+  onError: (error: string) => void,
+  options?: {
+    model?: string;
+    memories?: string[];
+    avatarUrl?: string | null;
+    roleName?: string;
+    visualState?: string | null;
+  }
+): Promise<void> {
+  const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
+  const supabaseAnonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
+
+  let response: Response;
+  try {
+    response = await fetch(`${supabaseUrl}/functions/v1/ai-chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${supabaseAnonKey}`,
+        apikey: supabaseAnonKey,
+      },
+      body: JSON.stringify({
+        messages,
+        systemPrompt,
+        stream: true,
+        model: options?.model,
+        memories: options?.memories,
+        avatarUrl: options?.avatarUrl,
+        roleName: options?.roleName,
+        visualState: options?.visualState,
+      }),
+    });
+  } catch (e: any) {
+    onError(normalizeAIErrorMessage(e));
+    return;
+  }
+
+  if (!response.ok) {
+    try {
+      const errText = await response.text();
+      onError(normalizeAIErrorMessage(errText));
+    } catch {
+      onError('Ошибка соединения с сервером');
+    }
+    return;
+  }
+
+  const processSseLine = (line: string): 'done' | null => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data: ')) return null;
+    const raw = trimmed.slice(6);
+    if (raw === '[DONE]') return 'done';
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed.content) onChunk(parsed.content);
+    } catch {}
+    return null;
+  };
+
+  const reader = response.body?.getReader();
+
+  if (reader) {
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let isDone = false;
+
+    try {
+      while (!isDone) {
+        const { done: readDone, value } = await reader.read();
+        if (readDone) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+
+        for (const line of lines) {
+          if (processSseLine(line) === 'done') {
+            isDone = true;
+            break;
+          }
+        }
+      }
+    } catch (e: any) {
+      onError(normalizeAIErrorMessage(e));
+      return;
+    } finally {
+      reader.releaseLock();
+    }
+  } else {
+    // Mobile fallback: wait for full response then parse all SSE lines
+    try {
+      const text = await response.text();
+      for (const line of text.split('\n')) {
+        if (processSseLine(line) === 'done') break;
+      }
+    } catch (e: any) {
+      onError(normalizeAIErrorMessage(e));
+      return;
+    }
+  }
+
+  onDone();
 }
 
 export async function generateImage(

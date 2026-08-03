@@ -28,18 +28,6 @@ function normalizeAiErrorMessage(raw: string): string {
   const normalized = text.replace(/^AI API error:\s*/i, '').trim().replace(/^['"]|['"]$/g, '');
   const lower = normalized.toLowerCase();
 
-  if (lower.includes('insufficient balance') || lower.includes('no balance') || lower.includes('credit') || lower.includes('quota exceeded')) {
-    return 'У провайдера AI закончились кредитные средства или баланс. Повторите попытку позже или пополните баланс.';
-  }
-
-  if (lower.includes('rate limit') || lower.includes('429')) {
-    return 'Сервис AI временно перегружен. Повторите попытку позже.';
-  }
-
-  if (lower.includes('timeout') || lower.includes('timed out')) {
-    return 'Сервис AI не ответил вовремя. Повторите попытку.';
-  }
-
   return normalized || 'AI service error';
 }
 
@@ -103,7 +91,7 @@ async function callProvider(endpoint: string, requestBody: Record<string, unknow
     const errText = await response.text();
     lastErrorText = errText;
 
-    const shouldRetry = response.status === 401 || response.status === 403 || response.status === 402 || response.status === 429 || /insufficient balance|no balance|credit|quota exceeded|rate limit/i.test(errText);
+    const shouldRetry = response.status === 401 || response.status === 403 || response.status === 429 || /rate limit/i.test(errText);
     if (!shouldRetry || attempt === keys.length - 1) {
       apiKeyRotationIndex = (keyIndex + 1) % keys.length;
       throw new Error(`AI API error: ${normalizeAiErrorMessage(errText)}`);

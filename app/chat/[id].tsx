@@ -144,10 +144,14 @@ export default function ChatScreen() {
   }, [id]);
 
   useEffect(() => {
-    if (messages.length > 0) {
+    if (messages.length === 0) return;
+    const isStreamingActive = messages.some((m) => m.id.startsWith('streaming_'));
+    if (isStreamingActive) {
+      flatRef.current?.scrollToEnd({ animated: false });
+    } else {
       setTimeout(() => { flatRef.current?.scrollToEnd({ animated: true }); }, 120);
     }
-  }, [messages.length]);
+  }, [messages]);
 
   const handleSend = useCallback(async () => {
     const text = input.trim();
@@ -365,6 +369,7 @@ export default function ChatScreen() {
                   roleAvatarUrl={roleAvatarUrl || undefined}
                   accentColor={accent}
                   glassMode
+                  isStreaming={item.id.startsWith('streaming_')}
                   onRegenerate={handleRegenerate}
                   onSaveMemory={handleSaveMemory}
                   onPress={showUI}

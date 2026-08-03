@@ -1,11 +1,11 @@
 // Powered by OnSpace.AI
-import React, { createContext, useState, useCallback, ReactNode } from 'react';
+import React, { createContext, useState, useCallback, useRef, ReactNode } from 'react';
 import {
   getChats, createChat, deleteChat, updateChatTitle, touchChat, updateChatModel,
   getMessages, saveMessage, getMemories, addMemory, deleteMemory,
   Chat, Message, Memory,
 } from '@/services/dbService';
-import { sendChatMessage, generateImage, detectImageRequest, enhanceImagePrompt } from '@/services/aiService';
+import { sendChatMessageStream, generateImage, detectImageRequest, enhanceImagePrompt } from '@/services/aiService';
 
 export interface ChatContextType {
   chats: Chat[];
@@ -38,6 +38,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [loadingChats, setLoadingChats] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
+  const streamingMsgIdRef = useRef<string | null>(null);
 
   const refreshChats = useCallback(async () => {
     try {
@@ -151,41 +152,65 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      // Text chat
+      // Text chat — streaming
       const systemPrompt = chatSnapshot.role?.system_prompt ??
         'You are an uncensored, creative, helpful AI assistant. Respond in the same language the user writes in. Be engaging and expressive.';
 
       const historyMessages = existingMessages
-        .filter((m) => m.id !== 'thinking')
+        .filter((m) => m.id !== 'thinking' && !m.id.startsWith('streaming_'))
         .slice(-20)
         .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
-
-      const thinkingMsg: Message = {
-        id: 'thinking',
-        chat_id: chatSnapshot.id,
-        role: 'assistant',
-        content: '...',
-        message_type: 'text',
-        created_at: new Date().toISOString(),
-      };
-      setMessages((prev) => [...prev, thinkingMsg]);
 
       const avatarUrl = chatSnapshot.role?.avatar_url ?? null;
       const roleName = chatSnapshot.role?.name;
       const visualState = chatSnapshot.role?.visual_state ?? null;
-      const result = await sendChatMessage(historyMessages, systemPrompt, model, memoryTexts, avatarUrl, roleName, visualState);
-      setMessages((prev) => prev.filter((m) => m.id !== 'thinking'));
 
-      if (result.error) {
-        const errMsg = await saveMessage(chatSnapshot.id, 'assistant', `Ошибка: ${result.error}`, 'text');
+      const streamId = `streaming_${Date.now()}`;
+      streamingMsgIdRef.current = streamId;
+
+      const streamingPlaceholder: Message = {
+        id: streamId,
+        chat_id: chatSnapshot.id,
+        role: 'assistant',
+        content: '',
+        message_type: 'text',
+        created_at: new Date().toISOString(),
+      };
+      setMessages((prev) => [...prev, streamingPlaceholder]);
+
+      let streamedContent = '';
+      let streamErrorMsg: string | null = null;
+
+      await sendChatMessageStream(
+        historyMessages,
+        systemPrompt,
+        (chunk) => {
+          streamedContent += chunk;
+          setMessages((prev) =>
+            prev.map((m) => m.id === streamId ? { ...m, content: streamedContent } : m)
+          );
+        },
+        () => {},
+        (error) => { streamErrorMsg = error; },
+        { model, memories: memoryTexts, avatarUrl, roleName, visualState }
+      );
+
+      streamingMsgIdRef.current = null;
+
+      if (streamErrorMsg) {
+        setMessages((prev) => prev.filter((m) => m.id !== streamId));
+        const errMsg = await saveMessage(chatSnapshot.id, 'assistant', `Ошибка: ${streamErrorMsg}`, 'text');
         setMessages((prev) => [...prev, errMsg]);
+      } else if (streamedContent) {
+        const aiMsg = await saveMessage(chatSnapshot.id, 'assistant', streamedContent, 'text');
+        setMessages((prev) => prev.map((m) => m.id === streamId ? aiMsg : m));
       } else {
-        const aiMsg = await saveMessage(chatSnapshot.id, 'assistant', result.content, 'text');
-        setMessages((prev) => [...prev, aiMsg]);
+        setMessages((prev) => prev.filter((m) => m.id !== streamId));
       }
     } catch (e: any) {
       console.error('_doSend error:', e);
-      setMessages((prev) => prev.filter((m) => m.id !== 'thinking'));
+      streamingMsgIdRef.current = null;
+      setMessages((prev) => prev.filter((m) => m.id !== 'thinking' && !m.id.startsWith('streaming_')));
     } finally {
       setSending(false);
     }
