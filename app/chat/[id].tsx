@@ -25,12 +25,19 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get('window');
 
 const MODELS = [
-  { id: 'google/gemini-3-flash-preview', label: 'Gemini 3 Flash', desc: 'Быстрый · Умный', icon: '⚡' },
-  { id: 'google/gemini-3-pro-preview', label: 'Gemini 3 Pro', desc: 'Мощный · Глубокий', icon: '🧠' },
-  { id: 'google/gemini-2.5-flash-lite', label: 'Gemini 2.5 Lite', desc: 'Молниеносный', icon: '🚀' },
-  { id: 'openai/gpt-5-mini', label: 'GPT-5 Mini', desc: 'Баланс скорости', icon: '✨' },
-  { id: 'openai/gpt-5.1', label: 'GPT-5.1', desc: 'Флагман OpenAI', icon: '👑' },
-  { id: 'openai/gpt-5-nano', label: 'GPT-5 Nano', desc: 'Ультра быстрый', icon: '⚡' },
+  // Google
+  { id: 'google/gemini-2.5-flash-lite', label: 'Gemini 2.5 Lite', desc: 'Молниеносный · Экономичный', icon: '⚡', provider: 'Google' },
+  { id: 'google/gemini-3-flash-preview', label: 'Gemini 3 Flash', desc: 'Быстрый · Умный', icon: '🚀', provider: 'Google' },
+  { id: 'google/gemini-3-pro-preview', label: 'Gemini 3 Pro', desc: 'Мощный · Точный', icon: '💎', provider: 'Google' },
+  // OpenAI
+  { id: 'openai/gpt-5-nano', label: 'GPT-5 Nano', desc: 'Мгновенный · Лёгкий', icon: '🔋', provider: 'OpenAI' },
+  { id: 'openai/gpt-5-mini', label: 'GPT-5 Mini', desc: 'Сбалансированный', icon: '✨', provider: 'OpenAI' },
+  { id: 'openai/gpt-5.1', label: 'GPT-5.1', desc: 'Флагман OpenAI', icon: '👑', provider: 'OpenAI' },
+  // Anthropic
+  { id: 'anthropic/claude-haiku-4-5', label: 'Claude Haiku 4.5', desc: 'Точный анализ', icon: '🌸', provider: 'Anthropic' },
+  { id: 'anthropic/claude-sonnet-4-5', label: 'Claude Sonnet 4.5', desc: 'Глубокий · Выразительный', icon: '🎭', provider: 'Anthropic' },
+  // Meta
+  { id: 'meta-llama/llama-3.3-70b-instruct', label: 'Llama 3.3 70B', desc: 'Открытый · Мощный', icon: '🦙', provider: 'Meta' },
 ];
 
 const MODES = [
@@ -474,25 +481,34 @@ export default function ChatScreen() {
               <Text style={styles.sheetTitle}>Модель ИИ</Text>
               <Text style={styles.sheetSub}>Применяется к этому чату</Text>
               <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 380 }}>
-                {MODELS.map((m) => {
-                  const selected = m.id === currentModel;
+                {['Google', 'OpenAI', 'Anthropic', 'Meta'].map((providerName) => {
+                  const providerModels = MODELS.filter((m) => m.provider === providerName);
+                  if (!providerModels.length) return null;
                   return (
-                    <Pressable
-                      key={m.id}
-                      onPress={() => handleSelectModel(m.id)}
-                      style={({ pressed }) => [
-                        styles.sheetItem,
-                        selected && { borderColor: accent, backgroundColor: accent + '18' },
-                        pressed && { opacity: 0.8 },
-                      ]}
-                    >
-                      <Text style={styles.sheetItemIcon}>{m.icon}</Text>
-                      <View style={{ flex: 1 }}>
-                        <Text style={[styles.sheetItemLabel, selected && { color: accent }]}>{m.label}</Text>
-                        <Text style={styles.sheetItemDesc}>{m.desc}</Text>
-                      </View>
-                      {selected && <Ionicons name="checkmark-circle" size={20} color={accent} />}
-                    </Pressable>
+                    <View key={providerName}>
+                      <Text style={styles.sheetProviderLabel}>{providerName}</Text>
+                      {providerModels.map((m) => {
+                        const selected = m.id === currentModel;
+                        return (
+                          <Pressable
+                            key={m.id}
+                            onPress={() => handleSelectModel(m.id)}
+                            style={({ pressed }) => [
+                              styles.sheetItem,
+                              selected && { borderColor: accent, backgroundColor: accent + '18' },
+                              pressed && { opacity: 0.8 },
+                            ]}
+                          >
+                            <Text style={styles.sheetItemIcon}>{m.icon}</Text>
+                            <View style={{ flex: 1 }}>
+                              <Text style={[styles.sheetItemLabel, selected && { color: accent }]}>{m.label}</Text>
+                              <Text style={styles.sheetItemDesc}>{m.desc}</Text>
+                            </View>
+                            {selected && <Ionicons name="checkmark-circle" size={20} color={accent} />}
+                          </Pressable>
+                        );
+                      })}
+                    </View>
                   );
                 })}
               </ScrollView>
@@ -883,6 +899,16 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.1)',
     backgroundColor: 'rgba(255,255,255,0.04)',
     marginBottom: 8,
+  },
+  sheetProviderLabel: {
+    fontSize: Typography.xs,
+    fontWeight: Typography.bold,
+    color: 'rgba(255,255,255,0.35)',
+    letterSpacing: 1.1,
+    textTransform: 'uppercase',
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 8,
+    includeFontPadding: false,
   },
   sheetItemIcon: { fontSize: 22 },
   sheetItemLabel: {

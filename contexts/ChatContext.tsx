@@ -1,5 +1,7 @@
 // Powered by OnSpace.AI
 import React, { createContext, useState, useCallback, useRef, ReactNode } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { ASYNC_STORAGE_MODEL_KEY, DEFAULT_MODEL_ID } from '@/constants/models';
 import {
   getChats, createChat, deleteChat, updateChatTitle, touchChat, updateChatModel,
   getMessages, saveMessage, getMemories, addMemory, deleteMemory,
@@ -67,7 +69,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const startNewChat = useCallback(async (roleId?: string) => {
-    const chat = await createChat(roleId);
+    let modelId = DEFAULT_MODEL_ID;
+    try {
+      const stored = await AsyncStorage.getItem(ASYNC_STORAGE_MODEL_KEY);
+      if (stored) modelId = stored;
+    } catch {}
+    const chat = await createChat(roleId, undefined, modelId);
     setChats((prev) => [chat, ...prev]);
     setActiveChat(chat);
     setMessages([]);
