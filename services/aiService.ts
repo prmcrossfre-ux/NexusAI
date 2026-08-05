@@ -1,3 +1,4 @@
+
 // Powered by OnSpace.AI
 import { getSupabaseClient } from '@/template/core';
 import { FunctionsHttpError } from '@supabase/supabase-js';
@@ -52,9 +53,11 @@ function normalizeAIErrorMessage(rawError: unknown): string {
     // ignore non-JSON text
   }
 
-  const normalized = text.replace(/^AI API error:\s*/i, '').trim().replace(/^['"']|['"']$/g, '');
+  const normalized = text.replace(/^AI API error:\s*/i, '').trim().replace(/^['"]|['"]$/g, '');
+  const lower = normalized.toLowerCase();
+
   return normalized || 'Сервис AI временно недоступен.';
-}
+} // Added missing closing brace here
 
 export async function sendChatMessage(
   messages: ChatMessage[],
@@ -125,7 +128,7 @@ export async function sendChatMessageStream(
         visualState: options?.visualState,
       }),
     });
-  } catch (e: unknown) {
+  } catch (e: any) {
     onError(normalizeAIErrorMessage(e));
     return;
   }
@@ -146,11 +149,9 @@ export async function sendChatMessageStream(
     const raw = trimmed.slice(6);
     if (raw === '[DONE]') return 'done';
     try {
-      const parsed = JSON.parse(raw) as { content?: string };
+      const parsed = JSON.parse(raw);
       if (parsed.content) onChunk(parsed.content);
-    } catch {
-      // skip malformed line
-    }
+    } catch {}
     return null;
   };
 
@@ -177,7 +178,7 @@ export async function sendChatMessageStream(
           }
         }
       }
-    } catch (e: unknown) {
+    } catch (e: any) {
       onError(normalizeAIErrorMessage(e));
       return;
     } finally {
@@ -190,7 +191,7 @@ export async function sendChatMessageStream(
       for (const line of text.split('\n')) {
         if (processSseLine(line) === 'done') break;
       }
-    } catch (e: unknown) {
+    } catch (e: any) {
       onError(normalizeAIErrorMessage(e));
       return;
     }
@@ -305,7 +306,7 @@ This description will be injected into the AI's self-awareness. Be vivid and spe
     });
 
     if (error || !data?.content) return '';
-    return (data.content as string).trim();
+    return data.content.trim();
   } catch {
     return '';
   }
