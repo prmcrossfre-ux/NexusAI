@@ -21,6 +21,10 @@ import MessageBubble from '@/components/ui/MessageBubble';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '@/constants/theme';
 import { generateImage } from '@/services/aiService';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useTTSContext } from '@/contexts/TTSContext';
+import { PROVIDER_META, type TTSOptions } from '@/services/ttsService';
+import type { VoiceProfile } from '@/services/ttsService';
+import { getVoiceProfiles } from '@/services/ttsService';
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get('window');
 
@@ -83,8 +87,22 @@ export default function ChatScreen() {
   const [showModePicker, setShowModePicker] = useState(false);
   const [currentMode, setCurrentMode] = useState(MODES[0]);
   const [uiVisible, setUiVisible] = useState(true);
+  const [showVoiceSettings, setShowVoiceSettings] = useState(false);
+  const [ttsEnabled, setTtsEnabled] = useState(true);
+  const [ttsProvider, setTtsProvider] = useState<'qwen' | 'gemini'>('qwen');
+  const [ttsVoice, setTtsVoice] = useState<string>('cherry');
+  const [ttsVoiceProfiles, setTtsVoiceProfiles] = useState<VoiceProfile[]>([]);
+  const [ttsSpeed, setTtsSpeed] = useState(1.0);
   const flatRef = useRef<FlatList>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const { speak, stopSpeaking, playbackState: ttsState, currentMsgId: ttsMsgId } = useTTSContext();
+
+  const currentTTSOptions: TTSOptions = {
+    provider: ttsProvider,
+    voice: ttsVoice,
+    speed: ttsSpeed,
+  };
 
   // Animated values for UI auto-hide
   const headerOpacity = useSharedValue(1);
@@ -114,6 +132,8 @@ export default function ChatScreen() {
 
   useEffect(() => {
     showUI();
+    // Load voice profiles for the picker
+    getVoiceProfiles().then(setTtsVoiceProfiles).catch(() => {});
     return () => { if (hideTimer.current) clearTimeout(hideTimer.current); };
   }, []);
 
@@ -210,6 +230,24 @@ export default function ChatScreen() {
       setInput('');
     }
   }, [input, sendMessage, showUI]);
+
+  // Quick voice presets for in-chat picker
+  const QUICK_QWEN = [
+    { id: 'cherry', label: 'Cherry', icon: '🌸' },
+    { id: 'ethan',  label: 'Ethan',  icon: '👨' },
+    { id: 'serena', label: 'Serena', icon: '👩' },
+    { id: 'chelsie',label: 'Chelsie',icon: '💫' },
+    { id: 'dylan',  label: 'Dylan',  icon: '🎸' },
+  ];
+  const QUICK_GEMINI = [
+    { id: 'Zephyr',  label: 'Zephyr',  icon: '🌬️' },
+    { id: 'Puck',    label: 'Puck',    icon: '🧚' },
+    { id: 'Charon',  label: 'Charon',  icon: '⚓' },
+    { id: 'Fenrir',  label: 'Fenrir',  icon: '🐺' },
+    { id: 'Sulafat', label: 'Sulafat', icon: '🔥' },
+    { id: 'Zephyr',  label: 'Zaniah',  icon: '💛' },
+  ];
+  const quickVoices = ttsProvider === 'qwen' ? QUICK_QWEN : QUICK_GEMINI;
 
   const accent = chat?.role?.accent_color || Colors.primary;
   const emoji = chat?.role?.avatar_emoji || '🤖';
@@ -380,6 +418,8 @@ export default function ChatScreen() {
                   onRegenerate={handleRegenerate}
                   onSaveMemory={handleSaveMemory}
                   onPress={showUI}
+                  ttsEnabled={ttsEnabled}
+                  ttsOptions={currentTTSOptions}
                 />
               )}
             />
@@ -428,11 +468,15 @@ export default function ChatScreen() {
               {/* Input row */}
               <View style={styles.inputRow}>
                 <Pressable
-                  onPress={() => { showAlert('Голосовой ввод', 'Функция в разработке'); showUI(); }}
-                  style={styles.inputIconBtn}
+                  onPress={() => { setShowVoiceSettings(true); showUI(); }}
+                  style={[styles.inputIconBtn, ttsEnabled && ttsState === 'playing' && { opacity: 0.7 }]}
                   hitSlop={8}
                 >
-                  <Ionicons name="mic-outline" size={20} color="rgba(255,255,255,0.5)" />
+                  <Ionicons
+                    name={ttsEnabled ? (ttsState === 'playing' ? 'volume-high' : 'mic-outline') : 'mic-off-outline'}
+                    size={20}
+                    color={ttsEnabled ? (ttsState === 'playing' ? accent : 'rgba(255,255,255,0.5)') : 'rgba(255,255,255,0.25)'}
+                  />
                 </Pressable>
 
                 <View style={[styles.inputPill, { borderColor: 'rgba(255,255,255,0.12)' }]}>
@@ -512,6 +556,109 @@ export default function ChatScreen() {
                   );
                 })}
               </ScrollView>
+            </View>
+          </View>
+        </Modal>
+
+        {/* ── VOICE SETTINGS ── */}
+        <Modal visible={showVoiceSettings} transparent animationType="slide" onRequestClose={() => setShowVoiceSettings(false)}>
+          <View style={styles.sheetOverlay}>
+            <Pressable style={StyleSheet.absoluteFillObject} onPress={() => setShowVoiceSettings(false)} />
+            <View style={styles.sheet}>
+              <BlurView intensity={80} tint="dark" style={StyleSheet.absoluteFillObject as any} />
+              <View style={styles.sheetHandle} />
+              <Text style={styles.sheetTitle}>Озвучка</Text>
+              <Text style={styles.sheetSub}>Голос персонажа в чате</Text>
+
+              {/* TTS on/off */}
+              <View style={styles.ttsToggleRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.ttsToggleLabel}>Автоозвучка ответов</Text>
+                  <Text style={styles.ttsToggleDesc}>Каждый ответ озвучивается автоматически</Text>
+                </View>
+                <Pressable
+                  onPress={() => setTtsEnabled((v) => !v)}
+                  style={[styles.ttsToggleSwitch, ttsEnabled && { backgroundColor: accent }]}
+                >
+                  <View style={[styles.ttsToggleThumb, ttsEnabled && { transform: [{ translateX: 20 }] }]} />
+                </Pressable>
+              </View>
+
+              {/* Provider */}
+              <Text style={[styles.sheetSub, { marginTop: Spacing.md, marginBottom: 8 }]}>Провайдер</Text>
+              <View style={{ flexDirection: 'row', gap: 8, marginBottom: Spacing.md }}>
+                {(['qwen', 'gemini'] as const).map((p) => {
+                  const meta = PROVIDER_META[p];
+                  return (
+                    <Pressable
+                      key={p}
+                      onPress={() => {
+                        setTtsProvider(p);
+                        setTtsVoice(p === 'qwen' ? 'cherry' : 'Zephyr');
+                      }}
+                      style={[styles.sheetItem, { flex: 1, flexDirection: 'row', gap: 8 },
+                        ttsProvider === p && { borderColor: meta.color, backgroundColor: meta.color + '18' }
+                      ]}
+                    >
+                      <Text style={{ fontSize: 20 }}>{meta.icon}</Text>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.sheetItemLabel, ttsProvider === p && { color: meta.color }]}>{meta.label}</Text>
+                        <Text style={styles.sheetItemDesc}>{p === 'qwen' ? 'Клонирование' : '30 голосов'}</Text>
+                      </View>
+                      {ttsProvider === p && <Ionicons name="checkmark-circle" size={18} color={meta.color} />}
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {/* Voice picker */}
+              <Text style={[styles.sheetSub, { marginBottom: 8 }]}>Голос</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: Spacing.md }}>
+                {quickVoices.map((v) => (
+                  <Pressable
+                    key={v.id}
+                    onPress={() => setTtsVoice(v.id)}
+                    style={[
+                      styles.voiceChipInChat,
+                      ttsVoice === v.id && { borderColor: accent, backgroundColor: accent + '22' },
+                    ]}
+                  >
+                    <Text style={{ fontSize: 18 }}>{v.icon}</Text>
+                    <Text style={[styles.voiceChipLabel, ttsVoice === v.id && { color: accent }]}>{v.label}</Text>
+                  </Pressable>
+                ))}
+                {/* Custom profiles */}
+                {ttsVoiceProfiles.filter(vp => vp.provider === ttsProvider).map((vp) => (
+                  <Pressable
+                    key={vp.id}
+                    onPress={() => setTtsVoice(vp.voice_id ?? 'cherry')}
+                    style={[
+                      styles.voiceChipInChat,
+                      ttsVoice === vp.voice_id && { borderColor: accent, backgroundColor: accent + '22' },
+                    ]}
+                  >
+                    <Text style={{ fontSize: 18 }}>{vp.icon}</Text>
+                    <Text style={[styles.voiceChipLabel, ttsVoice === vp.voice_id && { color: accent }]}>{vp.name}</Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+
+              {/* Speed slider steps */}
+              <Text style={[styles.sheetSub, { marginBottom: 8 }]}>Скорость: {ttsSpeed.toFixed(1)}x</Text>
+              <View style={{ flexDirection: 'row', gap: 8, marginBottom: Spacing.lg }}>
+                {[0.75, 1.0, 1.25, 1.5, 1.75].map((s) => (
+                  <Pressable
+                    key={s}
+                    onPress={() => setTtsSpeed(s)}
+                    style={[
+                      styles.speedBtn,
+                      ttsSpeed === s && { borderColor: accent, backgroundColor: accent + '22' }
+                    ]}
+                  >
+                    <Text style={[styles.speedBtnText, ttsSpeed === s && { color: accent }]}>{s}x</Text>
+                  </Pressable>
+                ))}
+              </View>
             </View>
           </View>
         </Modal>
@@ -922,6 +1069,80 @@ const styles = StyleSheet.create({
     fontSize: Typography.xs,
     color: 'rgba(255,255,255,0.35)',
     marginTop: 2,
+    includeFontPadding: false,
+  },
+
+  // TTS voice settings
+  ttsToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
+    paddingVertical: Spacing.sm,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: 'rgba(255,255,255,0.04)',
+    paddingHorizontal: Spacing.md,
+    marginBottom: 4,
+  },
+  ttsToggleLabel: {
+    fontSize: Typography.md,
+    fontWeight: Typography.semiBold,
+    color: '#fff',
+    includeFontPadding: false,
+  },
+  ttsToggleDesc: {
+    fontSize: Typography.xs,
+    color: 'rgba(255,255,255,0.35)',
+    marginTop: 2,
+    includeFontPadding: false,
+  },
+  ttsToggleSwitch: {
+    width: 44,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: 'rgba(255,255,255,0.15)',
+    padding: 3,
+    justifyContent: 'center',
+  },
+  ttsToggleThumb: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: '#fff',
+  },
+  voiceChipInChat: {
+    flexDirection: 'column',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255,255,255,0.12)',
+    backgroundColor: 'rgba(255,255,255,0.05)',
+    marginRight: 8,
+    minWidth: 60,
+  },
+  voiceChipLabel: {
+    fontSize: Typography.xs,
+    color: 'rgba(255,255,255,0.6)',
+    fontWeight: Typography.medium,
+    includeFontPadding: false,
+  },
+  speedBtn: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 8,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: 'rgba(255,255,255,0.04)',
+  },
+  speedBtnText: {
+    fontSize: Typography.sm,
+    fontWeight: Typography.semiBold,
+    color: 'rgba(255,255,255,0.5)',
     includeFontPadding: false,
   },
 });

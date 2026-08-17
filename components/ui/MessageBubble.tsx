@@ -1,14 +1,16 @@
 // Powered by OnSpace.AI
 import React, { memo, useState, useCallback } from 'react';
 import {
-  View, Text, StyleSheet, Pressable, Clipboard,
-  Dimensions,
+  View, Text, StyleSheet, Pressable,
+  Dimensions, ActivityIndicator,
 } from 'react-native';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { BlurView } from 'expo-blur';
 import { Colors, Spacing, BorderRadius, Typography } from '@/constants/theme';
 import { Message } from '@/services/dbService';
+import { useTTSContext } from '@/contexts/TTSContext';
+import type { TTSOptions } from '@/services/ttsService';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 
@@ -23,6 +25,9 @@ interface Props {
   onCopy?: (content: string) => void;
   onSaveMemory?: (content: string) => void;
   onPress?: () => void;
+  // TTS settings for this conversation
+  ttsOptions?: TTSOptions;
+  ttsEnabled?: boolean;
 }
 
 function MessageBubble({
@@ -36,6 +41,8 @@ function MessageBubble({
   onCopy,
   onSaveMemory,
   onPress,
+  ttsOptions,
+  ttsEnabled = true,
 }: Props) {
   const isUser = message.role === 'user';
   const isThinking = message.id === 'thinking' || (isStreaming && !message.content);
@@ -43,8 +50,31 @@ function MessageBubble({
   const [showActions, setShowActions] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  const { speak, stopSpeaking, pauseResume, playbackState, currentMsgId } = useTTSContext();
+
+  const isPlayingThis = currentMsgId === message.id && (playbackState === 'playing' || playbackState === 'loading');
+  const isPausedThis = currentMsgId === message.id && playbackState === 'paused';
+  const isLoadingThis = currentMsgId === message.id && playbackState === 'loading';
+
+  const handleTTS = useCallback(async () => {
+    if (isLoadingThis) return;
+    if (isPlayingThis) {
+      await pauseResume();
+      return;
+    }
+    if (isPausedThis) {
+      await pauseResume();
+      return;
+    }
+    // New TTS request for this message
+    await speak(message.content, message.id, ttsOptions ?? { provider: 'qwen', voice: 'cherry' });
+  }, [isLoadingThis, isPlayingThis, isPausedThis, pauseResume, speak, message.content, message.id, ttsOptions]);
+
   const handleCopy = useCallback(() => {
-    Clipboard.setString(message.content);
+    try {
+      const Clipboard = require('react-native').Clipboard;
+      Clipboard.setString(message.content);
+    } catch {}
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
     onCopy?.(message.content);
@@ -67,7 +97,15 @@ function MessageBubble({
     setShowActions((v) => !v);
   }, [isThinking, onPress]);
 
-  // Thinking dots animation
+  // TTS icon based on state
+  const getTTSIcon = () => {
+    if (isLoadingThis) return null;
+    if (isPlayingThis) return 'pause';
+    if (isPausedThis) return 'play';
+    return 'volume-high-outline';
+  };
+
+  // Thinking dots
   if (isThinking) {
     return (
       <View style={[styles.row, styles.rowAI]}>
@@ -103,12 +141,10 @@ function MessageBubble({
         ) : (
           <Pressable onLongPress={toggleActions} onPress={onPress}>
             {isUser ? (
-              // User bubble — solid accent
               <View style={[styles.userBubble, { backgroundColor: accentColor }]}>
                 <Text style={styles.userText}>{message.content}</Text>
               </View>
             ) : (
-              // AI bubble — glassmorphism subtitle style
               <View style={styles.glassBubble}>
                 <BlurView intensity={35} tint="dark" style={StyleSheet.absoluteFillObject as any} />
                 <View style={[styles.glassAccentLine, { backgroundColor: accentColor }]} />
@@ -119,6 +155,28 @@ function MessageBubble({
                   ) : null}
                 </Text>
               </View>
+            )}
+          </Pressable>
+        )}
+
+        {/* TTS play button — AI text messages only, not streaming */}
+        {!isUser && !isImage && !isStreaming && ttsEnabled && message.content.length > 0 && (
+          <Pressable
+            onPress={handleTTS}
+            style={[
+              styles.ttsBtn,
+              (isPlayingThis || isPausedThis) && { backgroundColor: accentColor + '25', borderColor: accentColor + '60' },
+            ]}
+            hitSlop={6}
+          >
+            {isLoadingThis ? (
+              <ActivityIndicator size="small" color={accentColor} style={{ width: 14, height: 14 }} />
+            ) : (
+              <Ionicons
+                name={getTTSIcon() as any}
+                size={13}
+                color={isPlayingThis || isPausedThis ? accentColor : 'rgba(255,255,255,0.4)'}
+              />
             )}
           </Pressable>
         )}
@@ -146,6 +204,15 @@ function MessageBubble({
                     <Pressable onPress={handleSaveMemory} style={styles.actionBtn}>
                       <Ionicons name="bookmark-outline" size={13} color={accentColor} />
                       <Text style={[styles.actionLabel, { color: accentColor }]}>В память</Text>
+                    </Pressable>
+                  </>
+                )}
+                {ttsEnabled && (
+                  <>
+                    <View style={styles.actionDivider} />
+                    <Pressable onPress={handleTTS} style={styles.actionBtn}>
+                      <Ionicons name="volume-high-outline" size={13} color={accentColor} />
+                      <Text style={[styles.actionLabel, { color: accentColor }]}>Озвучить</Text>
                     </Pressable>
                   </>
                 )}
@@ -298,6 +365,24 @@ const styles = StyleSheet.create({
     width: SCREEN_W * 0.68,
     height: SCREEN_W * 0.68,
     borderRadius: 18,
+  },
+
+  // TTS button (small, below message)
+  ttsBtn: {
+    marginTop: 3,
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: 'rgba(255,255,255,0.05)',
+    gap: 4,
+    minWidth: 28,
+    minHeight: 24,
+    justifyContent: 'center',
   },
 
   // Action bar
