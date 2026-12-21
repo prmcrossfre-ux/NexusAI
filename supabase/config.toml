@@ -1,0 +1,21 @@
+# Minimal Supabase project configuration for NexusAI.
+# Set your real project_id when linking with `supabase link --project-ref <ref>`.
+project_id = "nexus-ai"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "storage"]
+max_rows = 1000
+
+[storage]
+enabled = true
+file_size_limit = "10MiB"
+
+[functions.ai-chat]
+# Set verify_jwt = true once client-side Supabase Auth is enabled.
+verify_jwt = false
+
+[functions.ai-image-gen]
+# Set verify_jwt = true once client-side Supabase Auth is enabled.
+verify_jwt = false

@@ -1,13 +1,14 @@
 // Powered by OnSpace.AI
 import React from 'react';
 import {
-  View, Text, StyleSheet, FlatList, Pressable, StatusBar,
+  View, Text, StyleSheet, FlatList, Pressable, StatusBar, ActivityIndicator,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRoles } from '@/hooks/useRoles';
+import { useChats } from '@/hooks/useChats';
 import { useAlert } from '@/template/ui';
 import RoleCard from '@/components/ui/RoleCard';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '@/constants/theme';
@@ -20,7 +21,7 @@ const DEFAULT_ROLES = [
     avatar_emoji: '😈',
     accent_color: '#EF4444',
     system_prompt:
-      'You are a brutally honest advisor. You tell the truth without sugarcoating. You are direct, bold, and never shy away from harsh truths. Respond in the same language the user uses.',
+      'You are a brutally honest advisor. You tell the truth without sugarcoating. You are direct, bold, and insightful. Respond in the same language the user uses.',
   },
   {
     id: '__default_2',
@@ -38,20 +39,32 @@ const DEFAULT_ROLES = [
     avatar_emoji: '🧠',
     accent_color: '#8B5CF6',
     system_prompt:
-      'You are a provocative philosopher who questions everything. You challenge conventional thinking and explore taboo topics with intellectual honesty. Respond in the same language the user uses.',
+      'You are a provocative philosopher who questions everything. You challenge conventional thinking with intellectual honesty. Respond in the same language the user uses.',
   },
 ];
 
 export default function RolesScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { roles, removeRole } = useRoles();
+  const { roles, loading, error, refreshRoles, removeRole } = useRoles();
+  const { detachRoleFromChats } = useChats();
   const { showAlert } = useAlert();
 
   const handleDelete = (id: string, name: string) => {
     showAlert(`Удалить "${name}"?`, 'Все чаты с этой ролью станут обычными', [
       { text: 'Отмена', style: 'cancel' },
-      { text: 'Удалить', style: 'destructive', onPress: () => removeRole(id) },
+      {
+        text: 'Удалить',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await removeRole(id);
+            detachRoleFromChats(id);
+          } catch (e: any) {
+            showAlert('Ошибка', e?.message || 'Не удалось удалить роль');
+          }
+        },
+      },
     ]);
   };
 
@@ -66,6 +79,8 @@ export default function RolesScreen() {
         </View>
         <Pressable
           onPress={() => router.push('/create-role')}
+          accessibilityRole="button"
+          accessibilityLabel="Создать новую роль"
           style={({ pressed }) => [styles.addBtn, pressed && { opacity: 0.8 }]}
         >
           <LinearGradient
@@ -80,8 +95,10 @@ export default function RolesScreen() {
       </View>
 
       <FlatList
-        data={[...roles]}
+        data={roles}
         keyExtractor={(item) => item.id}
+        refreshing={loading}
+        onRefresh={refreshRoles}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
         ListHeaderComponent={
@@ -99,32 +116,50 @@ export default function RolesScreen() {
                 }
               />
             ))}
+            {error && (
+              <View style={styles.errorBanner}>
+                <Ionicons name="alert-circle-outline" size={16} color={Colors.error} />
+                <Text style={styles.errorText}>{error}</Text>
+                <Pressable onPress={refreshRoles} hitSlop={8}>
+                  <Text style={styles.retryText}>Повторить</Text>
+                </Pressable>
+              </View>
+            )}
             {roles.length > 0 && (
               <Text style={[styles.sectionLabel, { marginTop: Spacing.lg }]}>Мои роли</Text>
             )}
           </View>
         }
         ListEmptyComponent={
-          <View style={styles.emptyState}>
-            <Text style={styles.emptyEmoji}>🎭</Text>
-            <Text style={styles.emptyTitle}>Нет своих ролей</Text>
-            <Text style={styles.emptyDesc}>
-              Создайте уникальный персонаж{'\n'}с любой личностью и стилем
-            </Text>
-            <Pressable
-              onPress={() => router.push('/create-role')}
-              style={({ pressed }) => [styles.createBtn, pressed && { opacity: 0.8 }]}
-            >
-              <LinearGradient
-                colors={[Colors.primary, Colors.accent]}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 1 }}
-                style={styles.createBtnGradient}
+          loading ? (
+            <View style={styles.loadingWrap}>
+              <ActivityIndicator color={Colors.primary} size="small" />
+              <Text style={styles.loadingText}>Загрузка ролей...</Text>
+            </View>
+          ) : (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyEmoji}>🎭</Text>
+              <Text style={styles.emptyTitle}>Нет своих ролей</Text>
+              <Text style={styles.emptyDesc}>
+                Создайте уникальный персонаж{'\n'}с любой личностью и стилем
+              </Text>
+              <Pressable
+                onPress={() => router.push('/create-role')}
+                accessibilityRole="button"
+                accessibilityLabel="Создать свою роль"
+                style={({ pressed }) => [styles.createBtn, pressed && { opacity: 0.8 }]}
               >
-                <Text style={styles.createBtnText}>Создать роль</Text>
-              </LinearGradient>
-            </Pressable>
-          </View>
+                <LinearGradient
+                  colors={[Colors.primary, Colors.accent]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={styles.createBtnGradient}
+                >
+                  <Text style={styles.createBtnText}>Создать роль</Text>
+                </LinearGradient>
+              </Pressable>
+            </View>
+          )
         }
         renderItem={({ item }) => (
           <RoleCard
@@ -133,6 +168,7 @@ export default function RolesScreen() {
               router.push({ pathname: '/create-role', params: { editId: item.id } })
             }
             onLongPress={() => handleDelete(item.id, item.name)}
+            onDelete={() => handleDelete(item.id, item.name)}
             showEditBadge
           />
         )}
@@ -188,6 +224,36 @@ const styles = StyleSheet.create({
     letterSpacing: 1.2,
     textTransform: 'uppercase',
     includeFontPadding: false,
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.sm,
+    marginTop: Spacing.md,
+    padding: Spacing.sm,
+    borderRadius: BorderRadius.md,
+    backgroundColor: Colors.error + '18',
+    borderWidth: 1,
+    borderColor: Colors.error + '44',
+  },
+  errorText: {
+    flex: 1,
+    fontSize: Typography.xs,
+    color: '#FCA5A5',
+  },
+  retryText: {
+    fontSize: Typography.xs,
+    fontWeight: Typography.semiBold,
+    color: Colors.primaryLight,
+  },
+  loadingWrap: {
+    alignItems: 'center',
+    paddingVertical: Spacing.xl,
+    gap: Spacing.sm,
+  },
+  loadingText: {
+    fontSize: Typography.sm,
+    color: Colors.textMuted,
   },
   emptyState: {
     alignItems: 'center',

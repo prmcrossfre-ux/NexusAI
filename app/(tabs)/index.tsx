@@ -1,7 +1,8 @@
 // Powered by OnSpace.AI
 import React, { useEffect, useState } from 'react';
 import {
-  View, Text, StyleSheet, FlatList, Pressable, StatusBar, TextInput,
+  View, Text, StyleSheet, FlatList, Pressable, StatusBar,
+  ActivityIndicator, Modal,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -18,7 +19,10 @@ import { Chat } from '@/services/dbService';
 export default function ChatsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { chats, loadingChats, refreshChats, startNewChat, removeChat, openChat } = useChats();
+  const {
+    chats, loadingChats, chatsError, refreshChats,
+    startNewChat, removeChat, openChat,
+  } = useChats();
   const { roles } = useRoles();
   const { showAlert } = useAlert();
 
@@ -26,7 +30,7 @@ export default function ChatsScreen() {
 
   useEffect(() => {
     refreshChats();
-  }, []);
+  }, [refreshChats]);
 
   const handleNewChat = () => {
     setShowRolePicker(true);
@@ -36,21 +40,31 @@ export default function ChatsScreen() {
     setShowRolePicker(false);
     try {
       const chat = await startNewChat(roleId);
-      router.push(`/chat/${chat.id}`);
+      router.push(`/chat/${chat.id}` as const);
     } catch (e: any) {
-      showAlert('Ошибка', e.message || 'Не удалось создать чат');
+      showAlert('Ошибка', e?.message || 'Не удалось создать чат');
     }
   };
 
   const handleOpenChat = async (chat: Chat) => {
-    await openChat(chat);
-    router.push(`/chat/${chat.id}`);
+    openChat(chat);
+    router.push(`/chat/${chat.id}` as const);
   };
 
   const handleDeleteChat = (id: string) => {
     showAlert('Удалить чат?', 'Это действие нельзя отменить', [
       { text: 'Отмена', style: 'cancel' },
-      { text: 'Удалить', style: 'destructive', onPress: () => removeChat(id) },
+      {
+        text: 'Удалить',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await removeChat(id);
+          } catch (e: any) {
+            showAlert('Ошибка', e?.message || 'Не удалось удалить чат');
+          }
+        },
+      },
     ]);
   };
 
@@ -58,13 +72,17 @@ export default function ChatsScreen() {
     <View style={[styles.container, { paddingTop: insets.top }]}>
       <StatusBar barStyle="light-content" />
 
-      {/* Header */}
       <View style={styles.header}>
         <View>
           <Text style={styles.headerTitle}>Nexus AI</Text>
-          <Text style={styles.headerSub}>Без цензуры · Без ограничений</Text>
+          <Text style={styles.headerSub}>Персональные ролевые ИИ-чаты</Text>
         </View>
-        <Pressable onPress={handleNewChat} style={({ pressed }) => [styles.newBtn, pressed && { opacity: 0.8 }]}>
+        <Pressable
+          onPress={handleNewChat}
+          accessibilityRole="button"
+          accessibilityLabel="Создать новый чат"
+          style={({ pressed }) => [styles.newBtn, pressed && { opacity: 0.8 }]}
+        >
           <LinearGradient
             colors={[Colors.primary, Colors.accent]}
             start={{ x: 0, y: 0 }}
@@ -76,16 +94,15 @@ export default function ChatsScreen() {
         </Pressable>
       </View>
 
-      {/* Chat list */}
-      {chats.length === 0 ? (
+      {chatsError && chats.length === 0 && !loadingChats ? (
         <View style={styles.emptyState}>
-          <Text style={styles.emptyEmoji}>🌌</Text>
-          <Text style={styles.emptyTitle}>Начните диалог</Text>
-          <Text style={styles.emptyDesc}>
-            Создайте нового собеседника с уникальной ролью{'\n'}и начните общение без ограничений
-          </Text>
+          <Ionicons name="cloud-offline-outline" size={56} color={Colors.error} style={{ marginBottom: Spacing.md }} />
+          <Text style={styles.emptyTitle}>Не удалось загрузить чаты</Text>
+          <Text style={styles.emptyDesc}>{chatsError}</Text>
           <Pressable
-            onPress={handleNewChat}
+            onPress={refreshChats}
+            accessibilityRole="button"
+            accessibilityLabel="Повторить загрузку чатов"
             style={({ pressed }) => [styles.emptyBtn, pressed && { opacity: 0.8 }]}
           >
             <LinearGradient
@@ -94,16 +111,47 @@ export default function ChatsScreen() {
               end={{ x: 1, y: 1 }}
               style={styles.emptyBtnGradient}
             >
-              <Text style={styles.emptyBtnText}>Новый чат</Text>
+              <Text style={styles.emptyBtnText}>Повторить</Text>
             </LinearGradient>
           </Pressable>
+        </View>
+      ) : loadingChats && chats.length === 0 ? (
+        <View style={styles.loadingWrap}>
+          <ActivityIndicator color={Colors.primary} size="large" />
+          <Text style={styles.loadingText}>Загрузка чатов...</Text>
         </View>
       ) : (
         <FlatList
           data={chats}
           keyExtractor={(item) => item.id}
-          contentContainerStyle={styles.listContent}
+          refreshing={loadingChats}
+          onRefresh={refreshChats}
+          contentContainerStyle={[styles.listContent, chats.length === 0 && styles.emptyListContent]}
           showsVerticalScrollIndicator={false}
+          ListEmptyComponent={
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyEmoji}>🌌</Text>
+              <Text style={styles.emptyTitle}>Начните диалог</Text>
+              <Text style={styles.emptyDesc}>
+                Создайте нового собеседника с уникальной ролью{'\n'}и начните общение
+              </Text>
+              <Pressable
+                onPress={handleNewChat}
+                accessibilityRole="button"
+                accessibilityLabel="Начать новый чат"
+                style={({ pressed }) => [styles.emptyBtn, pressed && { opacity: 0.8 }]}
+              >
+                <LinearGradient
+                  colors={[Colors.primary, Colors.accent]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={styles.emptyBtnGradient}
+                >
+                  <Text style={styles.emptyBtnText}>Новый чат</Text>
+                </LinearGradient>
+              </Pressable>
+            </View>
+          }
           renderItem={({ item }) => (
             <ChatListItem
               chat={item}
@@ -114,8 +162,12 @@ export default function ChatsScreen() {
         />
       )}
 
-      {/* Role picker modal */}
-      {showRolePicker && (
+      <Modal
+        visible={showRolePicker}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowRolePicker(false)}
+      >
         <View style={styles.modalOverlay}>
           <Pressable style={styles.modalBackdrop} onPress={() => setShowRolePicker(false)} />
           <View style={styles.modalSheet}>
@@ -125,12 +177,14 @@ export default function ChatsScreen() {
 
             <Pressable
               onPress={() => handleSelectRole(undefined)}
+              accessibilityRole="button"
+              accessibilityLabel="Выбрать стандартного ИИ"
               style={({ pressed }) => [styles.defaultRoleBtn, pressed && { opacity: 0.8 }]}
             >
               <Text style={styles.defaultRoleEmoji}>🤖</Text>
               <View style={{ flex: 1 }}>
                 <Text style={styles.defaultRoleName}>Стандартный ИИ</Text>
-                <Text style={styles.defaultRoleDesc}>Умный помощник без ограничений</Text>
+                <Text style={styles.defaultRoleDesc}>Умный помощник и собеседник</Text>
               </View>
             </Pressable>
 
@@ -143,17 +197,19 @@ export default function ChatsScreen() {
                   style={{ maxHeight: 320 }}
                   showsVerticalScrollIndicator={false}
                   renderItem={({ item }) => (
-                    <RoleCard
-                      role={item}
-                      onPress={() => handleSelectRole(item.id)}
-                    />
+                    <RoleCard role={item} onPress={() => handleSelectRole(item.id)} />
                   )}
                 />
               </>
             )}
 
             <Pressable
-              onPress={() => { setShowRolePicker(false); router.push('/create-role'); }}
+              onPress={() => {
+                setShowRolePicker(false);
+                router.push('/create-role');
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Создать новую роль"
               style={styles.createRoleLink}
             >
               <Ionicons name="add-circle-outline" size={18} color={Colors.primary} />
@@ -161,7 +217,7 @@ export default function ChatsScreen() {
             </Pressable>
           </View>
         </View>
-      )}
+      </Modal>
     </View>
   );
 }
@@ -202,9 +258,23 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     ...Shadows.md,
   },
+  loadingWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: Spacing.md,
+  },
+  loadingText: {
+    fontSize: Typography.sm,
+    color: Colors.textMuted,
+    includeFontPadding: false,
+  },
   listContent: {
     padding: Spacing.md,
     paddingBottom: Spacing.xxl,
+  },
+  emptyListContent: {
+    flexGrow: 1,
   },
   emptyState: {
     flex: 1,
@@ -219,6 +289,7 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
     marginBottom: Spacing.sm,
     includeFontPadding: false,
+    textAlign: 'center',
   },
   emptyDesc: {
     fontSize: Typography.md,
@@ -241,9 +312,8 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   modalOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    flex: 1,
     justifyContent: 'flex-end',
-    zIndex: 100,
   },
   modalBackdrop: {
     ...StyleSheet.absoluteFillObject,

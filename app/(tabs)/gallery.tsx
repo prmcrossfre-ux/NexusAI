@@ -11,12 +11,14 @@ import { LinearGradient } from 'expo-linear-gradient';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getSupabaseClient } from '@/template/core';
 import { useRoles } from '@/hooks/useRoles';
+import { useChats } from '@/hooks/useChats';
 import { useAlert } from '@/template/ui';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '@/constants/theme';
 import { Role } from '@/services/dbService';
 
 const { width } = Dimensions.get('window');
 const COLUMN_COUNT = 2;
+const PAGE_SIZE = 40;
 const ITEM_SIZE = (width - Spacing.md * 3) / COLUMN_COUNT;
 
 interface GalleryImage {
@@ -26,73 +28,94 @@ interface GalleryImage {
   url: string;
 }
 
-// Clear cached wallpaper for a role so chat regenerates it with the new avatar
 async function clearWallpaperCache(roleId: string) {
   try {
     await AsyncStorage.removeItem(`wallpaper_${roleId}`);
-  } catch {}
+  } catch {
+    // ignore cache error
+  }
 }
 
 export default function GalleryScreen() {
   const insets = useSafeAreaInsets();
   const { roles, editRole } = useRoles();
+  const { updateRoleInChats } = useChats();
   const { showAlert } = useAlert();
 
   const [images, setImages] = useState<GalleryImage[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [selectedImage, setSelectedImage] = useState<GalleryImage | null>(null);
   const [showRolePicker, setShowRolePicker] = useState(false);
-  const [assigningRoleId, setAssigningRoleId] = useState<string | null>(null); // null = loading
+  const [assigningRoleId, setAssigningRoleId] = useState<string | null>(null); // null = idle
 
-  const loadImages = useCallback(async () => {
-    setLoading(true);
+  const loadImages = useCallback(async (offset = 0, append = false) => {
+    if (append) {
+      setLoadingMore(true);
+    } else {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const supabase = getSupabaseClient();
-      const { data, error } = await supabase.storage
+      const { data, error: listError } = await supabase.storage
         .from('generated-images')
         .list('generated', {
-          limit: 100,
-          offset: 0,
+          limit: PAGE_SIZE,
+          offset,
           sortBy: { column: 'created_at', order: 'desc' },
         });
 
-      if (error) throw error;
+      if (listError) throw listError;
 
-      const items: GalleryImage[] = (data ?? [])
-        .filter((f) => f.name !== '.emptyFolderPlaceholder')
-        .map((f) => {
-          const { data: urlData } = supabase.storage
-            .from('generated-images')
-            .getPublicUrl(`generated/${f.name}`);
-          return {
-            id: f.id ?? f.name,
-            name: f.name,
-            created_at: f.created_at ?? '',
-            url: urlData.publicUrl,
-          };
-        });
+      const raw = (data ?? []).filter((f) => f.name !== '.emptyFolderPlaceholder');
+      const items: GalleryImage[] = raw.map((f) => {
+        const { data: urlData } = supabase.storage
+          .from('generated-images')
+          .getPublicUrl(`generated/${f.name}`);
+        return {
+          id: f.id ?? f.name,
+          name: f.name,
+          created_at: f.created_at ?? '',
+          url: urlData.publicUrl,
+        };
+      });
 
-      setImages(items);
-    } catch (e) {
+      setHasMore((data ?? []).length === PAGE_SIZE);
+      setImages((prev) => (append ? [...prev, ...items] : items));
+    } catch (e: any) {
       console.error('loadImages error:', e);
+      if (!append) {
+        setError(e?.message || 'Не удалось загрузить галерею');
+      }
     } finally {
       setLoading(false);
+      setLoadingMore(false);
     }
   }, []);
 
   useEffect(() => {
-    loadImages();
+    loadImages(0, false);
   }, [loadImages]);
 
-  // Assign selected image to a role as avatar + wallpaper
+  const handleLoadMore = useCallback(() => {
+    if (loading || loadingMore || !hasMore) return;
+    loadImages(images.length, true);
+  }, [loading, loadingMore, hasMore, images.length, loadImages]);
+
   const handleAssignToRole = useCallback(async (role: Role) => {
     if (!selectedImage) return;
     setAssigningRoleId(role.id);
     try {
-      await editRole(role.id, { avatar_url: selectedImage.url });
-      // Invalidate wallpaper cache so the chat will use the new avatar image
+      // Reset visual_state so RoleContext re-analyzes the new avatar image
+      const updated = await editRole(role.id, {
+        avatar_url: selectedImage.url,
+        visual_state: null,
+      });
+      updateRoleInChats(updated);
       await clearWallpaperCache(role.id);
-      // Also set the new avatar URL as the wallpaper cache directly
       await AsyncStorage.setItem(`wallpaper_${role.id}`, selectedImage.url);
 
       setShowRolePicker(false);
@@ -102,15 +125,17 @@ export default function GalleryScreen() {
         `Изображение стало аватаром и обоями агента "${role.name}"`
       );
     } catch (e: any) {
-      showAlert('Ошибка', e.message || 'Не удалось назначить изображение');
+      showAlert('Ошибка', e?.message || 'Не удалось назначить изображение');
     } finally {
       setAssigningRoleId(null);
     }
-  }, [selectedImage, editRole, showAlert]);
+  }, [selectedImage, editRole, updateRoleInChats, showAlert]);
 
   const renderItem = ({ item }: { item: GalleryImage }) => (
     <Pressable
       onPress={() => setSelectedImage(item)}
+      accessibilityRole="button"
+      accessibilityLabel={`Открыть изображение от ${formatDate(item.created_at)}`}
       style={({ pressed }) => [styles.gridItem, pressed && { opacity: 0.85 }]}
     >
       <Image
@@ -137,7 +162,9 @@ export default function GalleryScreen() {
           <Text style={styles.headerSub}>{images.length} изображений</Text>
         </View>
         <Pressable
-          onPress={loadImages}
+          onPress={() => loadImages(0, false)}
+          accessibilityRole="button"
+          accessibilityLabel="Обновить галерею"
           style={({ pressed }) => [styles.refreshBtn, pressed && { opacity: 0.7 }]}
         >
           <Ionicons name="refresh-outline" size={22} color={Colors.primary} />
@@ -148,6 +175,20 @@ export default function GalleryScreen() {
         <View style={styles.loadingWrap}>
           <ActivityIndicator color={Colors.primary} size="large" />
           <Text style={styles.loadingText}>Загрузка галереи...</Text>
+        </View>
+      ) : error ? (
+        <View style={styles.emptyState}>
+          <Ionicons name="cloud-offline-outline" size={56} color={Colors.error} style={{ marginBottom: Spacing.md }} />
+          <Text style={styles.emptyTitle}>Ошибка загрузки</Text>
+          <Text style={styles.emptyDesc}>{error}</Text>
+          <Pressable
+            onPress={() => loadImages(0, false)}
+            accessibilityRole="button"
+            accessibilityLabel="Повторить загрузку галереи"
+            style={styles.retryBtn}
+          >
+            <Text style={styles.retryBtnText}>Повторить</Text>
+          </Pressable>
         </View>
       ) : images.length === 0 ? (
         <View style={styles.emptyState}>
@@ -162,14 +203,24 @@ export default function GalleryScreen() {
           data={images}
           keyExtractor={(item) => item.id}
           numColumns={COLUMN_COUNT}
+          refreshing={loading}
+          onRefresh={() => loadImages(0, false)}
+          onEndReached={handleLoadMore}
+          onEndReachedThreshold={0.4}
           columnWrapperStyle={styles.row}
           contentContainerStyle={styles.grid}
           showsVerticalScrollIndicator={false}
           renderItem={renderItem}
+          ListFooterComponent={
+            loadingMore ? (
+              <View style={styles.footerLoader}>
+                <ActivityIndicator color={Colors.primary} size="small" />
+              </View>
+            ) : null
+          }
         />
       )}
 
-      {/* ── Lightbox modal ── */}
       <Modal
         visible={!!selectedImage}
         transparent
@@ -190,9 +241,10 @@ export default function GalleryScreen() {
               <View style={styles.lightboxActions}>
                 <Text style={styles.lightboxDate}>{formatDate(selectedImage.created_at)}</Text>
                 <View style={styles.lightboxBtns}>
-                  {/* Assign to Agent button */}
                   <Pressable
                     onPress={() => setShowRolePicker(true)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Назначить изображение агенту"
                     style={({ pressed }) => [styles.assignBtn, pressed && { opacity: 0.8 }]}
                   >
                     <LinearGradient
@@ -205,7 +257,12 @@ export default function GalleryScreen() {
                       <Text style={styles.assignBtnText}>Назначить агенту</Text>
                     </LinearGradient>
                   </Pressable>
-                  <Pressable onPress={() => setSelectedImage(null)} style={styles.lightboxClose}>
+                  <Pressable
+                    onPress={() => setSelectedImage(null)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Закрыть просмотр"
+                    style={styles.lightboxClose}
+                  >
                     <Ionicons name="close-circle" size={32} color={Colors.textSecondary} />
                   </Pressable>
                 </View>
@@ -215,7 +272,6 @@ export default function GalleryScreen() {
         </View>
       </Modal>
 
-      {/* ── Role picker bottom sheet ── */}
       <Modal
         visible={showRolePicker}
         transparent
@@ -246,14 +302,15 @@ export default function GalleryScreen() {
                     <Pressable
                       key={role.id}
                       onPress={() => handleAssignToRole(role)}
-                      disabled={isAssigning}
+                      disabled={isAssigning || assigningRoleId !== null}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Назначить для ${role.name}`}
                       style={({ pressed }) => [
                         styles.roleItem,
                         pressed && { opacity: 0.8 },
                         isAssigning && { opacity: 0.6 },
                       ]}
                     >
-                      {/* Role avatar */}
                       <View
                         style={[
                           styles.roleItemAvatar,
@@ -263,7 +320,7 @@ export default function GalleryScreen() {
                         {role.avatar_url ? (
                           <Image
                             source={{ uri: role.avatar_url }}
-                            style={StyleSheet.absoluteFillObject as any}
+                            style={StyleSheet.absoluteFillObject}
                             contentFit="cover"
                           />
                         ) : (
@@ -293,6 +350,8 @@ export default function GalleryScreen() {
 
             <Pressable
               onPress={() => setShowRolePicker(false)}
+              accessibilityRole="button"
+              accessibilityLabel="Отменить выбор агента"
               style={({ pressed }) => [styles.cancelBtn, pressed && { opacity: 0.7 }]}
             >
               <Text style={styles.cancelBtnText}>Отмена</Text>
@@ -306,11 +365,9 @@ export default function GalleryScreen() {
 
 function formatDate(iso: string): string {
   if (!iso) return '';
-  try {
-    return new Date(iso).toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' });
-  } catch {
-    return '';
-  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' });
 }
 
 const styles = StyleSheet.create({
@@ -379,6 +436,18 @@ const styles = StyleSheet.create({
     lineHeight: Typography.sm * 1.6,
     includeFontPadding: false,
   },
+  retryBtn: {
+    marginTop: Spacing.lg,
+    paddingHorizontal: Spacing.xl,
+    paddingVertical: Spacing.sm + 2,
+    borderRadius: BorderRadius.full,
+    backgroundColor: Colors.primary,
+  },
+  retryBtnText: {
+    color: '#fff',
+    fontSize: Typography.sm,
+    fontWeight: Typography.semiBold,
+  },
   grid: {
     padding: Spacing.md,
     gap: Spacing.sm,
@@ -386,6 +455,10 @@ const styles = StyleSheet.create({
   row: {
     gap: Spacing.sm,
     marginBottom: Spacing.sm,
+  },
+  footerLoader: {
+    paddingVertical: Spacing.md,
+    alignItems: 'center',
   },
   gridItem: {
     width: ITEM_SIZE,
@@ -414,8 +487,6 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.7)',
     includeFontPadding: false,
   },
-
-  // ── Lightbox ──
   lightbox: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.92)',
@@ -424,11 +495,13 @@ const styles = StyleSheet.create({
   },
   lightboxContent: {
     width: width - Spacing.lg * 2,
+    maxWidth: 640,
     alignItems: 'center',
   },
   lightboxImage: {
     width: width - Spacing.lg * 2,
-    height: width - Spacing.lg * 2,
+    maxWidth: 640,
+    height: Math.min(width - Spacing.lg * 2, 540),
     borderRadius: BorderRadius.xl,
   },
   lightboxActions: {
@@ -470,8 +543,6 @@ const styles = StyleSheet.create({
   lightboxClose: {
     padding: Spacing.xs,
   },
-
-  // ── Role picker sheet ──
   sheetOverlay: {
     flex: 1,
     justifyContent: 'flex-end',
