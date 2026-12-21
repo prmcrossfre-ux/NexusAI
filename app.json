@@ -1,20 +1,22 @@
 {
   "expo": {
-    "name": "onspace-app",
-    "slug": "onspace-app",
+    "name": "NexusAI",
+    "slug": "nexus-ai",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/logo.png",
-    "scheme": "onspaceapp",
-    "userInterfaceStyle": "automatic",
+    "scheme": "nexusai",
+    "userInterfaceStyle": "dark",
     "newArchEnabled": true,
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.nexusai.app"
     },
     "android": {
+      "package": "com.nexusai.app",
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/logo.png",
-        "backgroundColor": "#ffffff"
+        "backgroundColor": "#0D0D1A"
       },
       "edgeToEdgeEnabled": true
     },
@@ -31,7 +33,13 @@
           "image": "./assets/images/logo.png",
           "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#ffffff"
+          "backgroundColor": "#0D0D1A"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "NexusAI needs access to your photos so you can set custom character avatars."
         }
       ],
       "expo-web-browser"

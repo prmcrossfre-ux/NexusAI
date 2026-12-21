@@ -1,35 +1,43 @@
-/*
- * @Description: 
- */
-
 // Powered by OnSpace.AI
-import { MaterialIcons } from '@expo/vector-icons';
+import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, Pressable, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Colors, Spacing, BorderRadius, Typography } from '@/constants/theme';
 
 export default function NotFoundScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <LinearGradient
-        colors={['#0a0a0a', '#1a1a1a']}
+        colors={[Colors.background, Colors.surfaceElevated, Colors.background]}
         style={StyleSheet.absoluteFillObject}
       />
-      
+
       <View style={styles.content}>
-        <MaterialIcons name="photo-camera" size={80} color="#FFD700" />
-        <Text style={styles.title}>Page Not Found</Text>
+        <View style={styles.iconWrap}>
+          <Ionicons name="planet-outline" size={64} color={Colors.primaryLight} />
+        </View>
+        <Text style={styles.title}>Страница не найдена</Text>
         <Text style={styles.message}>
-          The moment you're looking for seems to have been lost in the shadows.
+          Похоже, этот экран не существует или ссылка устарела.
         </Text>
-        
-        <TouchableOpacity 
-          style={styles.homeButton}
-          onPress={() => router.push('/')}
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Вернуться на главную"
+          style={({ pressed }) => [styles.homeButton, pressed && { opacity: 0.85 }]}
+          onPress={() => router.replace('/')}
         >
-          <Text style={styles.homeButtonText}>Return Home</Text>
-        </TouchableOpacity>
+          <LinearGradient
+            colors={[Colors.primary, Colors.accent]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.homeButtonGradient}
+          >
+            <Text style={styles.homeButtonText}>Вернуться в чаты</Text>
+          </LinearGradient>
+        </Pressable>
       </View>
     </SafeAreaView>
   );
@@ -38,37 +46,51 @@ export default function NotFoundScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0a0a0a',
+    backgroundColor: Colors.background,
   },
   content: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    padding: 20,
+    padding: Spacing.xl,
+  },
+  iconWrap: {
+    width: 112,
+    height: 112,
+    borderRadius: 56,
+    backgroundColor: Colors.primary + '22',
+    borderWidth: 1,
+    borderColor: Colors.primary + '44',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: Spacing.lg,
   },
   title: {
-    fontSize: 28,
-    fontWeight: 'bold',
-    color: '#FFFFFF',
-    marginTop: 20,
-    marginBottom: 10,
+    fontSize: Typography.xxl,
+    fontWeight: Typography.bold,
+    color: Colors.textPrimary,
+    marginBottom: Spacing.sm,
+    textAlign: 'center',
   },
   message: {
-    fontSize: 16,
-    color: '#CCCCCC',
+    fontSize: Typography.md,
+    color: Colors.textSecondary,
     textAlign: 'center',
-    marginBottom: 40,
-    lineHeight: 22,
+    marginBottom: Spacing.xl,
+    lineHeight: Typography.md * 1.5,
   },
   homeButton: {
-    backgroundColor: '#FFD700',
-    paddingHorizontal: 30,
-    paddingVertical: 15,
-    borderRadius: 25,
+    borderRadius: BorderRadius.full,
+    overflow: 'hidden',
+  },
+  homeButtonGradient: {
+    paddingHorizontal: Spacing.xl,
+    paddingVertical: Spacing.md,
+    borderRadius: BorderRadius.full,
   },
   homeButtonText: {
-    color: '#0a0a0a',
-    fontWeight: 'bold',
-    fontSize: 16,
+    color: '#fff',
+    fontWeight: Typography.semiBold,
+    fontSize: Typography.md,
   },
 });

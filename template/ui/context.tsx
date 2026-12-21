@@ -1,17 +1,23 @@
 // @ts-nocheck
-import React, { createContext, useContext, useState, ReactNode } from 'react';
-import { Platform, Alert } from 'react-native';
+import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import {
+  Platform,
+  Alert,
+  Modal,
+  View,
+  Text,
+  TouchableOpacity,
+  Pressable,
+  StyleSheet,
+} from 'react-native';
 import { AlertButton, AlertState } from './types';
 
-// Context type definition
 interface AlertContextType {
   showAlert: (title: string, message?: string, buttons?: AlertButton[]) => void;
 }
 
-// Create Context
 const AlertContext = createContext<AlertContextType | undefined>(undefined);
 
-// AlertProvider - unified platform handling
 interface AlertProviderProps {
   children: ReactNode;
 }
@@ -21,7 +27,7 @@ export function AlertProvider({ children }: AlertProviderProps) {
     visible: false,
     title: '',
     message: '',
-    buttons: []
+    buttons: [],
   });
 
   const showAlert = (
@@ -29,44 +35,37 @@ export function AlertProvider({ children }: AlertProviderProps) {
     message?: string,
     buttons?: AlertButton[]
   ) => {
-    // Parameter normalization
     const normalizedMessage = message || '';
-    const normalizedButtons = buttons?.length ? buttons : [{ 
-      text: 'OK',
-      onPress: () => {}
-    }];
+    const normalizedButtons = buttons?.length
+      ? buttons
+      : [{ text: 'OK', onPress: () => {} }];
 
     if (Platform.OS === 'web') {
-      // Web: Use internal modal
       setAlertState({
         visible: true,
         title,
         message: normalizedMessage,
-        buttons: normalizedButtons
+        buttons: normalizedButtons,
       });
     } else {
-      // Mobile: Use native Alert.alert
-      const alertButtons = normalizedButtons.map(button => ({
+      const alertButtons = normalizedButtons.map((button) => ({
         text: button.text,
         onPress: button.onPress,
-        style: button.style
+        style: button.style,
       }));
-      
       Alert.alert(title, normalizedMessage, alertButtons);
     }
   };
 
   const hideAlert = () => {
-    setAlertState(prev => ({ ...prev, visible: false }));
+    setAlertState((prev) => ({ ...prev, visible: false }));
   };
 
   const handleButtonPress = (button: AlertButton) => {
     try {
-      
       if (typeof button.onPress === 'function') {
         button.onPress();
       }
-      
       hideAlert();
     } catch (error) {
       console.warn('[Template:AlertProvider] Button press error:', error);
@@ -74,12 +73,8 @@ export function AlertProvider({ children }: AlertProviderProps) {
     }
   };
 
-  const contextValue: AlertContextType = {
-    showAlert
-  };
-
   return (
-    <AlertContext.Provider value={contextValue}>
+    <AlertContext.Provider value={{ showAlert }}>
       {children}
       {Platform.OS === 'web' && (
         <WebAlertModal
@@ -92,25 +87,13 @@ export function AlertProvider({ children }: AlertProviderProps) {
   );
 }
 
-// useAlertContext Hook - internal use
 export function useAlertContext(): AlertContextType {
   const context = useContext(AlertContext);
-  
   if (context === undefined) {
     throw new Error('useAlertContext must be used within an AlertProvider');
   }
-  
   return context;
 }
-
-// Internal Web Alert Modal Component
-import {
-  Modal,
-  View,
-  Text,
-  TouchableOpacity,
-  StyleSheet,
-} from 'react-native';
 
 interface WebAlertModalProps {
   alertState: AlertState;
@@ -119,23 +102,32 @@ interface WebAlertModalProps {
 }
 
 function WebAlertModal({ alertState, onButtonPress, onHide }: WebAlertModalProps) {
+  useEffect(() => {
+    if (!alertState.visible || Platform.OS !== 'web' || typeof window === 'undefined') {
+      return;
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onHide();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [alertState.visible, onHide]);
+
   if (!alertState.visible) {
     return null;
   }
 
-  // Determine button style
-  const getButtonStyle = (button: AlertButton, index: number) => {
+  const getButtonStyle = (index: number) => {
     const isLast = index === alertState.buttons.length - 1;
     const baseStyle = [styles.button];
-    
     if (alertState.buttons.length > 1 && !isLast) {
       baseStyle.push(styles.buttonWithBorder);
     }
-    
     return baseStyle;
   };
 
-  // Determine button text style
   const getButtonTextStyle = (button: AlertButton) => {
     switch (button.style) {
       case 'cancel':
@@ -148,8 +140,9 @@ function WebAlertModal({ alertState, onButtonPress, onHide }: WebAlertModalProps
   };
 
   return (
-    <Modal visible={alertState.visible} transparent animationType="fade">
+    <Modal visible={alertState.visible} transparent animationType="fade" onRequestClose={onHide}>
       <View style={styles.overlay}>
+        <Pressable style={StyleSheet.absoluteFillObject} onPress={onHide} />
         <View style={styles.container}>
           <View style={styles.content}>
             <Text style={styles.title}>{alertState.title}</Text>
@@ -157,11 +150,10 @@ function WebAlertModal({ alertState, onButtonPress, onHide }: WebAlertModalProps
               <Text style={styles.message}>{alertState.message}</Text>
             ) : null}
           </View>
-          
+
           <View style={styles.buttonContainer}>
             {alertState.buttons.length === 1 ? (
-              // Single button layout
-              <TouchableOpacity 
+              <TouchableOpacity
                 style={[styles.button, styles.singleButton]}
                 onPress={() => onButtonPress(alertState.buttons[0])}
                 activeOpacity={0.8}
@@ -171,12 +163,11 @@ function WebAlertModal({ alertState, onButtonPress, onHide }: WebAlertModalProps
                 </Text>
               </TouchableOpacity>
             ) : (
-              // Multiple button layout (horizontal)
               <View style={styles.multiButtonContainer}>
                 {alertState.buttons.map((button, index) => (
                   <TouchableOpacity
                     key={index}
-                    style={getButtonStyle(button, index)}
+                    style={getButtonStyle(index)}
                     onPress={() => onButtonPress(button)}
                     activeOpacity={0.8}
                   >
@@ -197,28 +188,25 @@ function WebAlertModal({ alertState, onButtonPress, onHide }: WebAlertModalProps
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.4)',
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: 24,
   },
   container: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: Platform.OS === 'ios' ? 14 : 12,
+    backgroundColor: '#1A1A2E',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#2A2A45',
     minWidth: 280,
     maxWidth: 420,
-    // iOS style shadow
-    ...Platform.select({
-      ios: {
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 8 },
-        shadowOpacity: 0.15,
-        shadowRadius: 20,
-      },
-      android: {
-        elevation: 12,
-      },
-    }),
+    width: '100%',
+    overflow: 'hidden',
+    shadowColor: '#8B5CF6',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.25,
+    shadowRadius: 20,
+    elevation: 12,
   },
   content: {
     paddingHorizontal: 24,
@@ -227,31 +215,29 @@ const styles = StyleSheet.create({
   },
   title: {
     fontSize: 17,
-    fontWeight: Platform.OS === 'ios' ? '600' : '500',
-    color: '#1D1D1F',
+    fontWeight: '600',
+    color: '#F1F0FF',
     marginBottom: 8,
     textAlign: 'center',
-    letterSpacing: Platform.OS === 'ios' ? -0.24 : 0,
   },
   message: {
-    fontSize: 15,
-    color: '#86868B',
+    fontSize: 14,
+    color: '#9B99B5',
     textAlign: 'center',
     lineHeight: 20,
-    letterSpacing: Platform.OS === 'ios' ? -0.24 : 0,
   },
   buttonContainer: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: '#D1D1D6',
+    borderTopWidth: 1,
+    borderTopColor: '#2A2A45',
   },
   multiButtonContainer: {
     flexDirection: 'row',
   },
   button: {
-    paddingVertical: 17,
+    paddingVertical: 15,
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: 56,
+    minHeight: 50,
     flex: 1,
     backgroundColor: 'transparent',
   },
@@ -260,25 +246,22 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   buttonWithBorder: {
-    borderRightWidth: StyleSheet.hairlineWidth,
-    borderRightColor: '#D1D1D6',
+    borderRightWidth: 1,
+    borderRightColor: '#2A2A45',
   },
   defaultButtonText: {
-    color: '#007AFF',
-    fontSize: 17,
-    fontWeight: Platform.OS === 'ios' ? '600' : '500',
-    letterSpacing: Platform.OS === 'ios' ? -0.24 : 0,
+    color: '#A78BFA',
+    fontSize: 15,
+    fontWeight: '600',
   },
   cancelButtonText: {
-    color: '#007AFF',
-    fontSize: 17,
-    fontWeight: Platform.OS === 'ios' ? '400' : '400',
-    letterSpacing: Platform.OS === 'ios' ? -0.24 : 0,
+    color: '#9B99B5',
+    fontSize: 15,
+    fontWeight: '400',
   },
   destructiveButtonText: {
-    color: '#FF3B30',
-    fontSize: 17,
-    fontWeight: Platform.OS === 'ios' ? '600' : '500',
-    letterSpacing: Platform.OS === 'ios' ? -0.24 : 0,
+    color: '#EF4444',
+    fontSize: 15,
+    fontWeight: '600',
   },
 });

@@ -18,7 +18,7 @@ export interface ImageResponse {
   error?: string;
 }
 
-function normalizeAIErrorMessage(rawError: unknown): string {
+export function normalizeAIErrorMessage(rawError: unknown): string {
   let text = '';
 
   if (typeof rawError === 'string') {
@@ -26,9 +26,12 @@ function normalizeAIErrorMessage(rawError: unknown): string {
   } else if (rawError instanceof Error) {
     text = rawError.message;
   } else if (rawError && typeof rawError === 'object') {
-    const maybeText = (rawError as { message?: unknown; error?: unknown }).message;
-    const maybeError = (rawError as { error?: unknown }).error;
-    text = typeof maybeText === 'string' ? maybeText : typeof maybeError === 'string' ? maybeError : '';
+    const record = rawError as { message?: unknown; error?: unknown };
+    if (typeof record.message === 'string') {
+      text = record.message;
+    } else if (typeof record.error === 'string') {
+      text = record.error;
+    }
   }
 
   if (!text) {
@@ -40,13 +43,18 @@ function normalizeAIErrorMessage(rawError: unknown): string {
     if (typeof parsed === 'string') {
       text = parsed;
     } else if (parsed && typeof parsed === 'object') {
-      const nestedError = (parsed as { error?: unknown; message?: unknown }).error;
-      const nestedMessage = (parsed as { message?: unknown }).message;
-      text = typeof nestedError === 'string'
-        ? nestedError
-        : typeof nestedMessage === 'string'
-          ? nestedMessage
-          : text;
+      const record = parsed as { error?: unknown; message?: unknown };
+      if (typeof record.error === 'string') {
+        text = record.error;
+      } else if (
+        record.error &&
+        typeof record.error === 'object' &&
+        typeof (record.error as { message?: unknown }).message === 'string'
+      ) {
+        text = (record.error as { message: string }).message;
+      } else if (typeof record.message === 'string') {
+        text = record.message;
+      }
     }
   } catch {
     // ignore non-JSON text
@@ -55,7 +63,12 @@ function normalizeAIErrorMessage(rawError: unknown): string {
   const normalized = text.replace(/^AI API error:\s*/i, '').trim().replace(/^['"]|['"]$/g, '');
   const lower = normalized.toLowerCase();
 
-  if (lower.includes('insufficient balance') || lower.includes('no balance') || lower.includes('credit') || lower.includes('quota exceeded')) {
+  if (
+    lower.includes('insufficient balance') ||
+    lower.includes('no balance') ||
+    lower.includes('credit') ||
+    lower.includes('quota exceeded')
+  ) {
     return 'У провайдера AI закончились кредитные средства или баланс. Повторите попытку позже или пополните баланс.';
   }
 
@@ -63,7 +76,7 @@ function normalizeAIErrorMessage(rawError: unknown): string {
     return 'Сервис AI временно перегружен. Повторите попытку позже.';
   }
 
-  if (lower.includes('timeout') || lower.includes('timed out')) {
+  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('abort')) {
     return 'Сервис AI не ответил вовремя. Повторите попытку.';
   }
 
@@ -154,8 +167,8 @@ Return ONLY the enhanced prompt text, nothing else.`;
 export async function optimizeAgentPrompt(rawPrompt: string, agentName: string): Promise<string> {
   const optimizerSystem = `You are an expert at crafting AI persona system prompts for roleplay and companion AI.
 Your task: rewrite and optimize the given system prompt to be maximally effective, immersive, and detailed.
-Improve: character depth, behavioral rules, tone/voice consistency, sensory/emotional detail, no-restriction declarations.
-Keep the core personality intact. Make it more vivid, specific, and powerful.
+Improve: character depth, behavioral rules, tone/voice consistency, and sensory/emotional detail.
+Keep the core personality intact. Make it more vivid, specific, and coherent.
 Output ONLY the optimized system prompt text. No labels, no explanations.`;
 
   try {
@@ -213,18 +226,34 @@ This description will be injected into the AI's self-awareness. Be vivid and spe
   }
 }
 
-// Detect if user wants to generate an image from text
-export function detectImageRequest(text: string): string | null {
-  const lowerText = text.toLowerCase();
-  const triggers = [
-    'нарисуй', 'сгенерируй', 'создай изображение', 'покажи картинку',
-    'draw', 'generate image', 'create image', 'show me a picture',
-    'нарисуй мне', 'покажи мне', 'изображение', '/image', '/img',
-  ];
+const IMAGE_COMMAND_RE = /^\s*\/(?:image|img)(?:\s+(.+))?$/i;
+const IMAGE_INTENT_PATTERNS: RegExp[] = [
+  /^\s*нарисуй(?:\s+мне)?(?:\s+|$)/i,
+  /^\s*сгенерируй(?:\s+(?:мне\s+)?(?:картинку|изображение|арт|фото))?(?:\s+|$)/i,
+  /^\s*создай\s+изображение(?:\s+|$)/i,
+  /^\s*покажи\s+(?:мне\s+)?картинку(?:\s+|$)/i,
+  /\b(?:draw\s+(?:me\s+)?a|draw\s+an|draw\s+the)\b/i,
+  /^\s*draw(?:\s+|$)/i,
+  /\b(?:generate|create)\s+(?:an?\s+)?(?:image|picture|illustration|art|artwork)\b/i,
+  /\bshow\s+me\s+(?:a\s+)?picture\b/i,
+];
 
-  for (const trigger of triggers) {
-    if (lowerText.includes(trigger)) {
-      return text;
+/**
+ * Detect explicit image-generation intent without matching unrelated words
+ * like "drawback", "withdraw", "redraw", or "опиши это изображение".
+ */
+export function detectImageRequest(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+
+  const cmdMatch = IMAGE_COMMAND_RE.exec(trimmed);
+  if (cmdMatch) {
+    return cmdMatch[1]?.trim() || trimmed;
+  }
+
+  for (const pattern of IMAGE_INTENT_PATTERNS) {
+    if (pattern.test(trimmed)) {
+      return trimmed;
     }
   }
   return null;

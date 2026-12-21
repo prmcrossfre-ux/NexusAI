@@ -10,21 +10,22 @@ interface Props {
   role: Role;
   onPress?: () => void;
   onLongPress?: () => void;
+  onDelete?: () => void;
   showEditBadge?: boolean;
 }
 
-function RoleCard({ role, onPress, onLongPress, showEditBadge }: Props) {
+function RoleCard({ role, onPress, onLongPress, onDelete, showEditBadge }: Props) {
   return (
     <Pressable
       onPress={onPress}
       onLongPress={onLongPress}
+      accessibilityRole="button"
+      accessibilityLabel={`Роль ${role.name}`}
       style={({ pressed }) => [styles.card, pressed && { opacity: 0.82 }]}
     >
-      {/* Accent glow strip */}
       <View style={[styles.accentStrip, { backgroundColor: role.accent_color + '40' }]} />
 
       <View style={styles.row}>
-        {/* Avatar */}
         <View
           style={[
             styles.avatar,
@@ -34,7 +35,7 @@ function RoleCard({ role, onPress, onLongPress, showEditBadge }: Props) {
           {role.avatar_url ? (
             <Image
               source={{ uri: role.avatar_url }}
-              style={StyleSheet.absoluteFillObject as any}
+              style={StyleSheet.absoluteFillObject}
               contentFit="cover"
               transition={200}
             />
@@ -43,7 +44,6 @@ function RoleCard({ role, onPress, onLongPress, showEditBadge }: Props) {
           )}
         </View>
 
-        {/* Info */}
         <View style={styles.info}>
           <Text style={[styles.name, { color: role.accent_color }]} numberOfLines={1}>
             {role.name}
@@ -58,7 +58,6 @@ function RoleCard({ role, onPress, onLongPress, showEditBadge }: Props) {
           </Text>
         </View>
 
-        {/* Edit / chevron badge */}
         <View style={styles.actions}>
           {showEditBadge ? (
             <View style={[styles.editBadge, { backgroundColor: role.accent_color + '22' }]}>
@@ -66,6 +65,17 @@ function RoleCard({ role, onPress, onLongPress, showEditBadge }: Props) {
             </View>
           ) : (
             <Ionicons name="chevron-forward" size={18} color={Colors.textMuted} />
+          )}
+          {onDelete && (
+            <Pressable
+              onPress={onDelete}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Удалить роль ${role.name}`}
+              style={styles.deleteBtn}
+            >
+              <Ionicons name="trash-outline" size={15} color={Colors.textMuted} />
+            </Pressable>
           )}
         </View>
       </View>
@@ -122,11 +132,20 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   actions: {
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: Spacing.xs,
     flexShrink: 0,
   },
   editBadge: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deleteBtn: {
     width: 30,
     height: 30,
     borderRadius: 15,

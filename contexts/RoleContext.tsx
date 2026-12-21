@@ -1,11 +1,14 @@
 // Powered by OnSpace.AI
-import React, { createContext, useState, useEffect, ReactNode, useCallback } from 'react';
+import React, { createContext, useState, useEffect, useRef, ReactNode, useCallback } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getRoles, createRole, updateRole, deleteRole, Role } from '@/services/dbService';
 import { analyzeAgentAvatar } from '@/services/aiService';
+import { deleteAvatarByUrl } from '@/services/storageService';
 
 interface RoleContextType {
   roles: Role[];
   loading: boolean;
+  error: string | null;
   refreshRoles: () => Promise<void>;
   addRole: (role: Omit<Role, 'id' | 'created_at'>) => Promise<Role>;
   editRole: (id: string, updates: Partial<Role>) => Promise<Role>;
@@ -18,16 +21,37 @@ export const RoleContext = createContext<RoleContextType | undefined>(undefined)
 export function RoleProvider({ children }: { children: ReactNode }) {
   const [roles, setRoles] = useState<Role[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Track in-flight and attempted avatar URLs per role to avoid duplicate/infinite API loops
+  const inFlightRef = useRef<Set<string>>(new Set());
+  const attemptedRef = useRef<Map<string, string>>(new Map());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const refreshRoles = useCallback(async () => {
     try {
       setLoading(true);
+      setError(null);
       const data = await getRoles();
-      setRoles(data);
-    } catch (e) {
+      if (mountedRef.current) {
+        setRoles(data);
+      }
+    } catch (e: any) {
       console.error('refreshRoles error:', e);
+      if (mountedRef.current) {
+        setError(e?.message || 'Не удалось загрузить роли');
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -37,47 +61,79 @@ export function RoleProvider({ children }: { children: ReactNode }) {
 
   const addRole = useCallback(async (role: Omit<Role, 'id' | 'created_at'>) => {
     const newRole = await createRole(role);
-    setRoles((prev) => [newRole, ...prev]);
+    if (mountedRef.current) {
+      setRoles((prev) => [newRole, ...prev]);
+    }
     return newRole;
   }, []);
 
   const editRole = useCallback(async (id: string, updates: Partial<Role>) => {
     const updated = await updateRole(id, updates);
-    setRoles((prev) => prev.map((r) => (r.id === id ? updated : r)));
+    if (updates.avatar_url !== undefined) {
+      attemptedRef.current.delete(id);
+    }
+    if (mountedRef.current) {
+      setRoles((prev) => prev.map((r) => (r.id === id ? updated : r)));
+    }
     return updated;
   }, []);
 
   const removeRole = useCallback(async (id: string) => {
+    const target = roles.find((r) => r.id === id);
     await deleteRole(id);
-    setRoles((prev) => prev.filter((r) => r.id !== id));
-  }, []);
+    attemptedRef.current.delete(id);
+    inFlightRef.current.delete(id);
+    if (mountedRef.current) {
+      setRoles((prev) => prev.filter((r) => r.id !== id));
+    }
+    // Best-effort cleanup of avatar and cached wallpaper
+    if (target?.avatar_url) {
+      deleteAvatarByUrl(target.avatar_url).catch(() => {});
+    }
+    AsyncStorage.removeItem(`wallpaper_${id}`).catch(() => {});
+  }, [roles]);
 
   // Analyze agent avatar image → generate visual state → persist to DB
   const analyzeRoleAvatar = useCallback(async (roleId: string) => {
     const role = roles.find((r) => r.id === roleId);
-    if (!role?.avatar_url) return;
+    const avatarUrl = role?.avatar_url;
+    if (!role || !avatarUrl) return;
+    if (inFlightRef.current.has(roleId)) return;
+
+    inFlightRef.current.add(roleId);
+    attemptedRef.current.set(roleId, avatarUrl);
 
     try {
-      const description = await analyzeAgentAvatar(role.avatar_url, role.name);
-      if (!description) return;
+      const description = await analyzeAgentAvatar(avatarUrl, role.name);
+      if (!description || !mountedRef.current) return;
       const updated = await updateRole(roleId, { visual_state: description });
-      setRoles((prev) => prev.map((r) => (r.id === roleId ? updated : r)));
+      if (mountedRef.current) {
+        setRoles((prev) => prev.map((r) => (r.id === roleId ? updated : r)));
+      }
     } catch (e) {
       console.error('analyzeRoleAvatar error:', e);
+    } finally {
+      inFlightRef.current.delete(roleId);
     }
   }, [roles]);
 
-  // Auto-analyze roles that have avatar_url but no visual_state
+  // Auto-analyze roles that have avatar_url but no visual_state (once per avatar URL)
   useEffect(() => {
-    const unanalyzed = roles.filter((r) => r.avatar_url && !r.visual_state);
-    if (unanalyzed.length === 0) return;
-    // Analyze one at a time to avoid overwhelming the API
-    const first = unanalyzed[0];
-    analyzeRoleAvatar(first.id);
-  }, [roles]);
+    const next = roles.find(
+      (r) =>
+        Boolean(r.avatar_url) &&
+        !r.visual_state &&
+        !inFlightRef.current.has(r.id) &&
+        attemptedRef.current.get(r.id) !== r.avatar_url
+    );
+    if (!next) return;
+    analyzeRoleAvatar(next.id);
+  }, [roles, analyzeRoleAvatar]);
 
   return (
-    <RoleContext.Provider value={{ roles, loading, refreshRoles, addRole, editRole, removeRole, analyzeRoleAvatar }}>
+    <RoleContext.Provider
+      value={{ roles, loading, error, refreshRoles, addRole, editRole, removeRole, analyzeRoleAvatar }}
+    >
       {children}
     </RoleContext.Provider>
   );

@@ -1,5 +1,5 @@
 // Powered by OnSpace.AI
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View, Text, StyleSheet, TextInput, Pressable, ScrollView,
   KeyboardAvoidingView, Platform, StatusBar, ActivityIndicator,
@@ -10,12 +10,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRoles } from '@/hooks/useRoles';
+import { useChats } from '@/hooks/useChats';
 import { useAlert } from '@/template/ui';
 import { Colors, Spacing, BorderRadius, Typography, Shadows } from '@/constants/theme';
-import { uploadAvatar } from '@/services/storageService';
+import { uploadAvatar, deleteAvatarByUrl, MAX_AVATAR_SIZE_BYTES } from '@/services/storageService';
 import { optimizeAgentPrompt } from '@/services/aiService';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const EMOJI_PRESETS = ['🤖', '😈', '🧠', '🎨', '👻', '🦊', '🐉', '🌙', '⚡', '🔥', '💀', '🎭', '👁️', '🌌', '🧬'];
 const COLOR_PRESETS = ['#8B5CF6', '#EC4899', '#EF4444', '#F59E0B', '#10B981', '#3B82F6', '#06B6D4', '#A78BFA'];
@@ -25,6 +26,7 @@ export default function CreateRoleScreen() {
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ template?: string; editId?: string }>();
   const { roles, addRole, editRole } = useRoles();
+  const { updateRoleInChats } = useChats();
   const { showAlert } = useAlert();
 
   const [name, setName] = useState('');
@@ -35,26 +37,34 @@ export default function CreateRoleScreen() {
   const [saving, setSaving] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
 
-  // Avatar states
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [localImageUri, setLocalImageUri] = useState<string | null>(null);
   const [localImageBase64, setLocalImageBase64] = useState<string | null>(null);
   const [localImageMime, setLocalImageMime] = useState<string>('image/jpeg');
 
+  const initializedRef = useRef(false);
   const editingRole = params.editId ? roles.find((r) => r.id === params.editId) : null;
   const isEditing = !!editingRole;
-
   const displayImageUri = localImageUri || avatarUrl;
 
+  // Populate form once data is available (handles async roles loading on deep-link/web refresh)
   useEffect(() => {
-    if (editingRole) {
-      setName(editingRole.name);
-      setDescription(editingRole.description || '');
-      setSystemPrompt(editingRole.system_prompt);
-      setEmoji(editingRole.avatar_emoji);
-      setColor(editingRole.accent_color);
-      setAvatarUrl(editingRole.avatar_url || null);
-    } else if (params.template) {
+    if (initializedRef.current) return;
+
+    if (params.editId) {
+      if (editingRole) {
+        setName(editingRole.name);
+        setDescription(editingRole.description || '');
+        setSystemPrompt(editingRole.system_prompt);
+        setEmoji(editingRole.avatar_emoji);
+        setColor(editingRole.accent_color);
+        setAvatarUrl(editingRole.avatar_url || null);
+        initializedRef.current = true;
+      }
+      return;
+    }
+
+    if (params.template) {
       try {
         const tpl = JSON.parse(params.template);
         setName(tpl.name || '');
@@ -63,10 +73,11 @@ export default function CreateRoleScreen() {
         setEmoji(tpl.avatar_emoji || '🤖');
         setColor(tpl.accent_color || Colors.primary);
       } catch {
-        // ignore
+        // ignore malformed template JSON
       }
     }
-  }, []);
+    initializedRef.current = true;
+  }, [params.editId, params.template, editingRole]);
 
   const handlePickImage = async () => {
     try {
@@ -77,7 +88,7 @@ export default function CreateRoleScreen() {
       }
 
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'] as any,
+        mediaTypes: ['images'],
         allowsEditing: true,
         aspect: [1, 1],
         quality: 0.85,
@@ -86,16 +97,18 @@ export default function CreateRoleScreen() {
 
       if (!result.canceled && result.assets[0]) {
         const asset = result.assets[0];
-        if (asset.base64) {
-          const approxBytes = asset.base64.length * 0.75;
-          if (approxBytes > 5 * 1024 * 1024) {
-            showAlert('Файл слишком большой', 'Максимальный размер аватара: 5 МБ');
-            return;
-          }
-          setLocalImageUri(asset.uri);
-          setLocalImageBase64(asset.base64);
-          setLocalImageMime(asset.mimeType ?? 'image/jpeg');
+        if (!asset.base64) {
+          showAlert('Ошибка', 'Не удалось прочитать выбранное изображение. Попробуйте другой файл.');
+          return;
         }
+        const approxBytes = asset.base64.length * 0.75;
+        if (approxBytes > MAX_AVATAR_SIZE_BYTES) {
+          showAlert('Файл слишком большой', 'Максимальный размер аватара: 5 МБ');
+          return;
+        }
+        setLocalImageUri(asset.uri);
+        setLocalImageBase64(asset.base64);
+        setLocalImageMime(asset.mimeType ?? 'image/jpeg');
       }
     } catch {
       showAlert('Ошибка', 'Не удалось открыть галерею');
@@ -108,7 +121,6 @@ export default function CreateRoleScreen() {
     setAvatarUrl(null);
   };
 
-  // AI prompt optimizer
   const handleOptimizePrompt = async () => {
     if (!systemPrompt.trim()) {
       showAlert('Введите промпт', 'Сначала напишите базовый системный промпт для оптимизации');
@@ -137,6 +149,7 @@ export default function CreateRoleScreen() {
     }
     setSaving(true);
     try {
+      const previousAvatarUrl = editingRole?.avatar_url ?? null;
       let finalAvatarUrl: string | null = avatarUrl;
 
       if (localImageBase64) {
@@ -156,22 +169,32 @@ export default function CreateRoleScreen() {
         accent_color: color,
         avatar_url: finalAvatarUrl,
         // Reset visual_state when avatar changes so it gets re-analyzed
-        visual_state: localImageBase64 ? null : (editingRole?.visual_state ?? null),
+        visual_state: localImageBase64 || finalAvatarUrl !== previousAvatarUrl
+          ? null
+          : (editingRole?.visual_state ?? null),
       };
 
       if (isEditing && editingRole) {
-        await editRole(editingRole.id, roleData);
+        const saved = await editRole(editingRole.id, roleData);
+        updateRoleInChats(saved);
         if (finalAvatarUrl) {
           await AsyncStorage.setItem(`wallpaper_${editingRole.id}`, finalAvatarUrl);
         } else {
           await AsyncStorage.removeItem(`wallpaper_${editingRole.id}`);
         }
+        // Clean up replaced/removed avatar from storage (best-effort)
+        if (previousAvatarUrl && previousAvatarUrl !== finalAvatarUrl) {
+          deleteAvatarByUrl(previousAvatarUrl).catch(() => {});
+        }
       } else {
-        await addRole(roleData as any);
+        const created = await addRole(roleData);
+        if (finalAvatarUrl) {
+          await AsyncStorage.setItem(`wallpaper_${created.id}`, finalAvatarUrl);
+        }
       }
       router.back();
     } catch (e: any) {
-      showAlert('Ошибка', e.message || 'Не удалось сохранить роль');
+      showAlert('Ошибка', e?.message || 'Не удалось сохранить роль');
     } finally {
       setSaving(false);
     }
@@ -181,15 +204,22 @@ export default function CreateRoleScreen() {
     <View style={[styles.container, { paddingTop: insets.top }]}>
       <StatusBar barStyle="light-content" />
 
-      {/* Header */}
       <View style={styles.header}>
-        <Pressable onPress={() => router.back()} hitSlop={8} style={styles.closeBtn}>
+        <Pressable
+          onPress={() => router.back()}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Закрыть"
+          style={styles.closeBtn}
+        >
           <Ionicons name="close" size={24} color={Colors.textSecondary} />
         </Pressable>
         <Text style={styles.headerTitle}>{isEditing ? 'Редактировать роль' : 'Новая роль'}</Text>
         <Pressable
           onPress={handleSave}
           disabled={saving || optimizing}
+          accessibilityRole="button"
+          accessibilityLabel="Сохранить роль"
           style={({ pressed }) => [styles.saveBtn, pressed && { opacity: 0.8 }]}
         >
           <LinearGradient
@@ -217,10 +247,11 @@ export default function CreateRoleScreen() {
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
-          {/* Avatar preview + picker */}
           <View style={styles.preview}>
             <Pressable
               onPress={handlePickImage}
+              accessibilityRole="button"
+              accessibilityLabel="Выбрать изображение аватара"
               style={({ pressed }) => [styles.avatarPickerWrap, pressed && { opacity: 0.85 }]}
             >
               {displayImageUri ? (
@@ -243,7 +274,12 @@ export default function CreateRoleScreen() {
             <Text style={[styles.previewName, { color }]}>{name || 'Имя персонажа'}</Text>
 
             {displayImageUri ? (
-              <Pressable onPress={handleRemoveAvatar} style={styles.removeAvatarBtn}>
+              <Pressable
+                onPress={handleRemoveAvatar}
+                accessibilityRole="button"
+                accessibilityLabel="Удалить фото аватара"
+                style={styles.removeAvatarBtn}
+              >
                 <Ionicons name="trash-outline" size={13} color={Colors.error} />
                 <Text style={styles.removeAvatarText}>Удалить фото</Text>
               </Pressable>
@@ -252,13 +288,14 @@ export default function CreateRoleScreen() {
             )}
           </View>
 
-          {/* Emoji picker */}
           <Text style={styles.label}>Эмодзи</Text>
           <View style={styles.emojiGrid}>
             {EMOJI_PRESETS.map((e) => (
               <Pressable
                 key={e}
                 onPress={() => setEmoji(e)}
+                accessibilityRole="button"
+                accessibilityLabel={`Выбрать эмодзи ${e}`}
                 style={[styles.emojiBtn, emoji === e && { borderColor: color, backgroundColor: color + '22' }]}
               >
                 <Text style={styles.emojiOption}>{e}</Text>
@@ -266,19 +303,19 @@ export default function CreateRoleScreen() {
             ))}
           </View>
 
-          {/* Color picker */}
           <Text style={styles.label}>Цвет акцента</Text>
           <View style={styles.colorRow}>
             {COLOR_PRESETS.map((c) => (
               <Pressable
                 key={c}
                 onPress={() => setColor(c)}
+                accessibilityRole="button"
+                accessibilityLabel={`Выбрать цвет ${c}`}
                 style={[styles.colorDot, { backgroundColor: c }, color === c && styles.colorDotSelected]}
               />
             ))}
           </View>
 
-          {/* Name */}
           <Text style={styles.label}>Имя роли *</Text>
           <TextInput
             style={styles.textInput}
@@ -289,7 +326,6 @@ export default function CreateRoleScreen() {
             maxLength={50}
           />
 
-          {/* Description */}
           <Text style={styles.label}>Краткое описание</Text>
           <TextInput
             style={styles.textInput}
@@ -300,18 +336,18 @@ export default function CreateRoleScreen() {
             maxLength={200}
           />
 
-          {/* System prompt — no character limit */}
           <View style={styles.promptHeader}>
             <View style={{ flex: 1 }}>
               <Text style={styles.label}>Системный промпт *</Text>
               <Text style={styles.hint}>
-                Опишите характер, поведение и ограничения (или их отсутствие). Без ограничений по символам.
+                Опишите характер, поведение и стиль общения персонажа.
               </Text>
             </View>
-            {/* AI Optimize button */}
             <Pressable
               onPress={handleOptimizePrompt}
               disabled={optimizing || !systemPrompt.trim()}
+              accessibilityRole="button"
+              accessibilityLabel="Оптимизировать системный промпт с помощью ИИ"
               style={({ pressed }) => [
                 styles.optimizeBtn,
                 { borderColor: color + '80', backgroundColor: color + '18' },
@@ -391,7 +427,6 @@ const styles = StyleSheet.create({
     padding: Spacing.md,
     paddingBottom: Spacing.xxl,
   },
-  // Avatar section
   preview: {
     alignItems: 'center',
     paddingVertical: Spacing.xl,
@@ -456,7 +491,6 @@ const styles = StyleSheet.create({
     color: Colors.error,
     includeFontPadding: false,
   },
-  // Form fields
   label: {
     fontSize: Typography.sm,
     fontWeight: Typography.semiBold,

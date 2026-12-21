@@ -21,6 +21,8 @@ function ChatListItem({ chat, onPress, onDelete, isActive }: Props) {
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`Открыть чат ${chat.title}`}
       style={({ pressed }) => [
         styles.item,
         isActive && [styles.itemActive, { borderColor: accent + '60' }],
@@ -31,7 +33,7 @@ function ChatListItem({ chat, onPress, onDelete, isActive }: Props) {
         {avatarUrl ? (
           <Image
             source={{ uri: avatarUrl }}
-            style={StyleSheet.absoluteFillObject as any}
+            style={StyleSheet.absoluteFillObject}
             contentFit="cover"
             transition={200}
           />
@@ -45,7 +47,13 @@ function ChatListItem({ chat, onPress, onDelete, isActive }: Props) {
           {chat.role ? chat.role.name : 'Стандартный ИИ'}
         </Text>
       </View>
-      <Pressable onPress={onDelete} style={styles.deleteBtn} hitSlop={8}>
+      <Pressable
+        onPress={onDelete}
+        accessibilityRole="button"
+        accessibilityLabel={`Удалить чат ${chat.title}`}
+        style={styles.deleteBtn}
+        hitSlop={8}
+      >
         <Ionicons name="trash-outline" size={16} color={Colors.textMuted} />
       </Pressable>
     </Pressable>

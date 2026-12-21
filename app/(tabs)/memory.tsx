@@ -14,14 +14,24 @@ import { Memory } from '@/services/dbService';
 
 export default function MemoryScreen() {
   const insets = useSafeAreaInsets();
-  const { memories, loadMemories, saveMemory, removeMemory } = useChats();
+  const { memories, memoriesError, loadMemories, saveMemory, removeMemory } = useChats();
   const { showAlert } = useAlert();
   const [input, setInput] = useState('');
   const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     loadMemories();
-  }, []);
+  }, [loadMemories]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await loadMemories();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handleAdd = async () => {
     const text = input.trim();
@@ -31,16 +41,26 @@ export default function MemoryScreen() {
       await saveMemory(text);
       setInput('');
     } catch (e: any) {
-      showAlert('Ошибка', e.message);
+      showAlert('Ошибка', e?.message || 'Не удалось сохранить факт');
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = (mem: Memory) => {
-    showAlert('Удалить факт?', `"${mem.content.slice(0, 60)}..."`, [
+    showAlert('Удалить факт?', `"${mem.content.slice(0, 60)}${mem.content.length > 60 ? '...' : ''}"`, [
       { text: 'Отмена', style: 'cancel' },
-      { text: 'Удалить', style: 'destructive', onPress: () => removeMemory(mem.id) },
+      {
+        text: 'Удалить',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await removeMemory(mem.id);
+          } catch (e: any) {
+            showAlert('Ошибка', e?.message || 'Не удалось удалить факт');
+          }
+        },
+      },
     ]);
   };
 
@@ -50,7 +70,13 @@ export default function MemoryScreen() {
         <Ionicons name="bookmark" size={16} color={Colors.primary} />
       </View>
       <Text style={styles.memText} numberOfLines={4}>{item.content}</Text>
-      <Pressable onPress={() => handleDelete(item)} style={styles.memDelete} hitSlop={8}>
+      <Pressable
+        onPress={() => handleDelete(item)}
+        accessibilityRole="button"
+        accessibilityLabel="Удалить факт из памяти"
+        style={styles.memDelete}
+        hitSlop={8}
+      >
         <Ionicons name="close-circle" size={18} color={Colors.textMuted} />
       </Pressable>
     </View>
@@ -73,7 +99,6 @@ export default function MemoryScreen() {
         </View>
       </View>
 
-      {/* Explanation banner */}
       <View style={styles.banner}>
         <Ionicons name="information-circle-outline" size={18} color={Colors.info} />
         <Text style={styles.bannerText}>
@@ -81,9 +106,21 @@ export default function MemoryScreen() {
         </Text>
       </View>
 
+      {memoriesError && (
+        <View style={styles.errorBanner}>
+          <Ionicons name="alert-circle-outline" size={16} color={Colors.error} />
+          <Text style={styles.errorText}>{memoriesError}</Text>
+          <Pressable onPress={handleRefresh} hitSlop={8}>
+            <Text style={styles.retryText}>Повторить</Text>
+          </Pressable>
+        </View>
+      )}
+
       <FlatList
         data={memories}
         keyExtractor={(item) => item.id}
+        refreshing={refreshing}
+        onRefresh={handleRefresh}
         contentContainerStyle={styles.list}
         showsVerticalScrollIndicator={false}
         ListEmptyComponent={
@@ -98,7 +135,6 @@ export default function MemoryScreen() {
         renderItem={renderItem}
       />
 
-      {/* Add memory input */}
       <View style={[styles.inputBar, { paddingBottom: insets.bottom + 8 }]}>
         <View style={styles.inputWrap}>
           <TextInput
@@ -109,12 +145,14 @@ export default function MemoryScreen() {
             placeholderTextColor={Colors.textMuted}
             multiline
             maxLength={500}
-            returnKeyType="done"
+            accessibilityLabel="Текст нового факта для памяти"
           />
         </View>
         <Pressable
           onPress={handleAdd}
           disabled={!input.trim() || saving}
+          accessibilityRole="button"
+          accessibilityLabel="Добавить факт в память"
           style={({ pressed }) => [styles.addBtn, pressed && { opacity: 0.8 }]}
         >
           <LinearGradient
@@ -190,6 +228,28 @@ const styles = StyleSheet.create({
     color: Colors.textSecondary,
     lineHeight: Typography.sm * 1.5,
     includeFontPadding: false,
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.sm,
+    marginHorizontal: Spacing.md,
+    marginBottom: Spacing.sm,
+    padding: Spacing.sm,
+    borderRadius: BorderRadius.md,
+    backgroundColor: Colors.error + '18',
+    borderWidth: 1,
+    borderColor: Colors.error + '44',
+  },
+  errorText: {
+    flex: 1,
+    fontSize: Typography.xs,
+    color: '#FCA5A5',
+  },
+  retryText: {
+    fontSize: Typography.xs,
+    fontWeight: Typography.semiBold,
+    color: Colors.primaryLight,
   },
   list: {
     padding: Spacing.md,
@@ -267,6 +327,7 @@ const styles = StyleSheet.create({
     paddingVertical: Platform.OS === 'ios' ? 10 : 6,
     minHeight: 44,
     maxHeight: 100,
+    justifyContent: 'center',
   },
   input: {
     fontSize: Typography.md,
